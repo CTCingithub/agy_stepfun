@@ -1,109 +1,105 @@
-# agy_stepfun
+# Step Worker (`antigravity-stepfun`)
 
-Gemini orchestrates coding work in Antigravity and delegates heavy tasks to the local Step Code CLI / StepFun provider. This repository is a routing mechanism, not a guarantee of Gemini-credit savings.
+English | [简体中文](README.zh-CN.md)
 
-## Current contract and invocation boundary
+**Step Worker** is an Antigravity Agent Plugin + MCP stdio server that lets Gemini orchestrate coding work in Antigravity and explicitly delegate heavy tasks to your local Step Code CLI (`step`) via `/step-worker`.
 
-- Public contracts are frozen at **1.3.0**; the unified Result keeps `schemaVersion: "1"`.
-- The only runtime is `antigravity-stepfun/src/`, entered through `src/server.mjs`. Historical race/candidate directories and root selectors are retired and must not be restored.
-- StepFun tools may be called **only after the user explicitly types `/step-worker`**. The plugin combines a `PreToolUse` slash gate, a single-line rule, and an on-demand skill; the gate covers direct tool calls and lazy `call_mcp_tool` calls.
-- Gemini chooses `model` from `STEPFUN_ALLOWED_MODELS` and sets canonical `effort` (`off | minimal | low | medium | high | xhigh | max`). `thinking` / `STEPFUN_DEFAULT_THINKING` are compatibility aliases only.
-- `stepfun_delegate` is limited by `STEPFUN_MAX_CONCURRENCY` (default `2`, range `1..20`), queues excess work FIFO, and serializes `workspace-write` / `full` calls whose canonical paths overlap. `stepfun_status` bypasses the delegate queue.
-- Desktop native mode uses `mcp_config.json`; Agent Plugins Spec mode uses `mcp.json`. Both start the same `src/server.mjs`.
-- Real Step Code CLI JSONL events are parsed through `agent_settled` or non-retry `agent_end`. Authentication `not_ready` maps to `AUTH_REQUIRED`; status results expose only safe whitelist fields and never `reason`, account, email, token, or unknown fields.
+> **Routing boundary**: Step Worker is an explicit task-routing mechanism, not a Gemini-credit savings guarantee. Gemini remains the orchestrator, reviewer, and final synthesizer. OAuth login, Step Plan subscription quota, and Open Platform API-key billing are separate channels; actual quota consumption must be measured on your own account and workload.
 
-## Antigravity Desktop
+## Key Features
 
-Use **Antigravity Desktop App v2.5+** (v2.25.0+ recommended). You can either install `antigravity-stepfun/` from **Customizations > Installed** in Desktop App, or run the cross-platform `node` CLI [`antigravity-stepfun/scripts/manage-plugin.mjs`](antigravity-stepfun/scripts/manage-plugin.mjs) directly (first `cd antigravity-stepfun`).
+- **Explicit `/step-worker` Gate**: StepFun MCP tools (`stepfun_delegate`, `stepfun_status`) are blocked unless the user explicitly invokes `/step-worker`. A `PreToolUse` hook (`hooks/slash-gate.mjs`) enforces this across both direct tool calls and lazy `call_mcp_tool` calls, paired with a 1-line always-on rule and an on-demand skill.
+- **Built-in Step Worker Settings Panel (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`)**:
+  - Open directly in the Antigravity Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`).
+  - Defaults to English with a persisted **简体中文** language switcher.
+  - Manage free-form **Allowed Models** tags (auto-saved immediately), synchronized **Default Model** dropdown, **Default Reasoning Effort** (`Decided by Gemini (auto)`, `Follow Step CLI default`, or `off`..`max`), **Max Concurrency** (`1..20`), and **Allowed Workspaces**.
+  - Inspect log path/size and clear sanitized operational logs (`${PLUGIN_DATA}/logs/step-worker.log`, 2 MiB auto-rotation) right inside the Advanced section.
+  - Changes save to `${PLUGIN_DATA}/state/settings.json`, sync to `mcp_config.json` / `mcp.json`, and hot-reload on the next MCP call without restarting Desktop.
+- **Automatic Project Trust**: On your first `/step-worker` invocation in a new project, the hook automatically trusts the host `workspacePaths` into your allowed workspace list (`STEPFUN_AUTO_ALLOW_WORKSPACE=true` by default).
+- **Safety & Reliability**:
+  - Canonical `realpath` workspace containment checks (`PATH_NOT_ALLOWED` outside allowed roots) and explicit `profile` (`read-only`, `workspace-write`, `full`) / `approvalMode` (`deny`, `allow`) policies.
+  - FIFO concurrency queue (`STEPFUN_MAX_CONCURRENCY`, default `2`, range `1..20`), serialized overlapping write locks, and an independent `stepfun_status` concurrency cap (4) so status checks bypass delegate saturation.
+  - Streaming Step Code JSONL folding (`agent_settled` / non-retry `agent_end`), fixed-enum sanitized `stderr` hints, strict `stepfun_status` field whitelist (no `reason`, email, account, or tokens leaked), and zero credential storage.
 
-### Windows (PowerShell)
+## Quick Start
 
-Target path: `%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\` (global) or `<workspace>\.agents\plugins\antigravity-stepfun\` (workspace). Quit Antigravity Desktop App before running `upgrade` or `uninstall` so locked files do not block replacement.
+### Prerequisites
 
-```powershell
-cd antigravity-stepfun
+- **Antigravity Desktop App v2.5+** (v2.25.0+ recommended)
+- **Node.js 24+**
+- **Step Code CLI (`step`)** installed and authenticated on your machine (`step login`, verified with `step auth check --provider step --json --no-refresh`)
 
-# Global install
-node scripts\manage-plugin.mjs install --models "step-3.5-flash" --roots "C:\path\to\workspace" --pin-node
+### Option A: Install from GitHub Release (`v0.1.0`)
 
-# Workspace-only install
-node scripts\manage-plugin.mjs install --scope workspace --workspace "C:\path\to\workspace" --models "step-3.5-flash" --pin-node
-
-# Upgrade (preserves existing mcp_config.json / mcp.json / hooks.json env & pinned command)
-node scripts\manage-plugin.mjs upgrade
-
-# Or self-upgrade directly from inside the installed folder
-node "%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\scripts\upgrade.mjs"
-
-# Inspect installed status & non-sensitive configuration
-node "%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\scripts\manage-plugin.mjs" status
-
-# Uninstall
-node scripts\manage-plugin.mjs uninstall
-```
-
-### macOS
-
-Target path: `~/.gemini/config/plugins/antigravity-stepfun/` (global) or `<workspace>/.agents/plugins/antigravity-stepfun/` (workspace). `--pin-node` is recommended on macOS because Finder-launched apps usually do not inherit Homebrew or NVM `PATH`; if `step` lives outside default paths (e.g. Homebrew), also pass `--step-bin /opt/homebrew/bin/step`.
+Download `antigravity-stepfun-0.1.0.tgz` from [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0), extract it, and run the cross-platform installer:
 
 ```bash
-cd antigravity-stepfun
+tar -xzf antigravity-stepfun-0.1.0.tgz
+node package/scripts/manage-plugin.mjs install --pin-node
+# Optional: pre-seed allowed models and workspace roots at install time
+# node package/scripts/manage-plugin.mjs install --models "step-5" --roots "/path/to/workspace" --pin-node
+```
 
-# Global install
-node scripts/manage-plugin.mjs install --models "step-3.5-flash" --roots "/Users/you/projects/my-repo" --pin-node
+### Option B: Install from Source
 
-# Workspace-only install
-node scripts/manage-plugin.mjs install --scope workspace --workspace /Users/you/projects/my-repo --models "step-3.5-flash" --pin-node
+```bash
+git clone git@github.com:CTCingithub/agy_stepfun.git
+cd agy_stepfun/antigravity-stepfun
+node scripts/manage-plugin.mjs install --pin-node
+# Or via npm script (also accepts optional --models "step-5" --roots "/path/to/workspace")
+# npm run plugin:install -- --models "step-5" --pin-node
+```
 
-# Upgrade (preserves existing mcp_config.json / mcp.json / hooks.json env & pinned command)
-node scripts/manage-plugin.mjs upgrade
+Alternatively, install `antigravity-stepfun/` directly from **Customizations > Installed** in Antigravity Desktop.
 
-# Or self-upgrade directly from inside the installed folder
+### Upgrade & Inspect Installed Plugin
+
+Each installed plugin directory (`~/.gemini/config/plugins/antigravity-stepfun/` on Linux/macOS or `%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\` on Windows) is self-contained and includes its own upgrader and inspector:
+
+```bash
+# Self-upgrade in place (preserves env and pinned Node command)
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
 
 # Inspect installed status & non-sensitive configuration
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
-
-# Uninstall
-node scripts/manage-plugin.mjs uninstall
 ```
 
-### Linux
+Fully quit and restart Antigravity Desktop after installing, upgrading, or uninstalling. See [Desktop Installation & Configuration](antigravity-stepfun/docs/desktop-installation.md) for Windows PowerShell, macOS Homebrew, Linux, and workspace-scoped install commands.
 
-Target path: `~/.gemini/config/plugins/antigravity-stepfun/` (global) or `<workspace>/.agents/plugins/antigravity-stepfun/` (workspace). Pass `--pin-node` if your Node binary comes from NVM, Volta, or fnm.
+## Usage
 
-```bash
-cd antigravity-stepfun
+### 1. Invoke `/step-worker` in Chat
 
-# Global install
-node scripts/manage-plugin.mjs install --models "step-3.5-flash" --roots "/home/you/projects/my-repo" --pin-node
-
-# Workspace-only install
-node scripts/manage-plugin.mjs install --scope workspace --workspace /home/you/projects/my-repo --models "step-3.5-flash" --pin-node
-
-# Upgrade (preserves existing mcp_config.json / mcp.json / hooks.json env & pinned command)
-node scripts/manage-plugin.mjs upgrade
-
-# Or self-upgrade directly from inside the installed folder
-node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
-
-# Inspect installed status & non-sensitive configuration
-node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
-
-# Uninstall
-node scripts/manage-plugin.mjs uninstall
+```text
+/step-worker Check StepFun status and allowed models
+/step-worker Use low effort in read-only mode to inspect src/server.mjs
+/step-worker Fix the failing unit tests in antigravity-stepfun/test/
 ```
 
-Equivalent `npm run plugin:install -- ...`, `npm run plugin:upgrade -- ...`, and `npm run plugin:uninstall -- ...` aliases also invoke `node scripts/manage-plugin.mjs`. Each installed plugin directory is self-contained with its own `scripts/upgrade.mjs`, `scripts/manage-plugin.mjs`, `scripts/release-files.mjs`, and `.install-meta.json` (recording the source path so `scripts/upgrade.mjs` can upgrade in-place, and `--pin-node` pins both MCP configs and `hooks.json`). `agy` is optional, not required. Fully quit and restart Antigravity Desktop App after install, upgrade, or uninstall. See [the plugin guide](antigravity-stepfun/README.md) for all flags, MCP environment configuration, tool namespaces, permission boundaries, and the Desktop UI acceptance checklist.
+Without `/step-worker`, Gemini and the `PreToolUse` hook block all `stepfun_*` calls (including lazy `call_mcp_tool` invocations).
 
-## Repository layout
+### 2. Configure Live in Step Worker Settings
 
-- **Antigravity Desktop Settings UI**: Includes a bundled `Step Worker Settings` Sidecar Web UI (`sidecars/stepfun_settings/`, default English with `简体中文` switcher) so you can configure allowed models (free-form tags), default effort, max concurrency, allowed workspaces (plus auto-allow on first `/step-worker` in a new project), and inspect/clear `${PLUGIN_DATA}/logs/step-worker.log` directly inside Desktop (Aux Pane) with live hot-reload.
-- `antigravity-stepfun/` — Antigravity Agent Plugin (`plugin.json`, `hooks.json`, `hooks/slash-gate.mjs`, `sidecars/stepfun_settings/`, `rules/AGENTS.md`, `skills/step-worker/SKILL.md`, `assets/logo.svg`), single MCP stdio server (`src/`), SDK (`sdk/`), contracts (`contracts/`), release packaging (`scripts/`), tests, examples, and documentation.
-- `doc/PLAN.md` — authoritative architecture, current state, verification record, and remaining acceptance work.
+Open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu) or via `sidecar://antigravity-stepfun/stepfun_settings/ui.html`. By default, `Default Reasoning Effort` is set to **Decided by Gemini (`auto`)**, allowing Gemini to choose `effort` (`off | minimal | low | medium | high | xhigh | max`) dynamically based on task complexity unless you override it.
 
-## Verification and release boundary
+## Documentation & Repository Layout
 
-`npm run check`, `npm test`, `npm run test:integration`, and `npm run bench` validate the single runtime, contracts, SDK, examples, and release entry points. Existing local release archives are under `antigravity-stepfun/dist/`; **nothing has been published with `npm publish`**.
+- [`antigravity-stepfun/`](antigravity-stepfun/README.md) — Self-contained Antigravity plugin, MCP server (`src/server.mjs`), frozen public contracts (`contracts/`, version **1.3.0**, Result `schemaVersion: "1"`), zero-dependency SDK (`sdk/`), `hooks/`, `sidecars/stepfun_settings/`, `rules/`, `skills/`, tests, and release scripts.
+- [Plugin Technical Reference](antigravity-stepfun/README.md) — Bundle architecture, MCP tool schemas, full environment variable reference, SDK API, and dev/release scripts.
+- [Documentation Index](antigravity-stepfun/docs/README.md) (中文):
+  - [Desktop Installation & Configuration](antigravity-stepfun/docs/desktop-installation.md)
+  - [Contracts & Black-Box Matrix](antigravity-stepfun/docs/contracts-and-blackbox.md)
+  - [Server Lifecycle & SDK Guide](antigravity-stepfun/docs/server-and-sdk.md)
+  - [MCP Protocol Examples](antigravity-stepfun/docs/protocol.md)
+  - [Security, Performance & Troubleshooting](antigravity-stepfun/docs/security-performance-troubleshooting.md)
+  - [Testing & Verification Boundaries](antigravity-stepfun/docs/testing.md)
 
-Antigravity Desktop UI installation/approval behavior, real-model end-to-end delegation, Windows descendant-process cleanup, and real-account billing or savings ratios remain **unverified**. See [`doc/PLAN.md`](doc/PLAN.md) and [`antigravity-stepfun/docs/testing.md`](antigravity-stepfun/docs/testing.md) for the exact boundary.
+## Verification & Release Status
+
+- **Published release**: [`v0.1.0` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
+- **Verified**:
+  - Automated `npm run check`, `npm test`, `npm run test:integration`, `npm run bench`, and `npm run package:release` suites (against fake CLI / local harness).
+  - Linux Antigravity Desktop **Step Worker Settings** Sidecar UI and `/step-worker` slash-gate workflow.
+  - Local real `step` CLI (`0.1.8`) `stepfun_status`, `read-only`, and temporary-repo `workspace-write` smoke runs.
+- **Unverified**:
+  - Windows descendant-process cleanup (Job Object / process tree), isolated `full` profile execution, macOS/Windows Desktop UI, and real-account billing or credit-savings ratios.

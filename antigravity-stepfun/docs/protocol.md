@@ -72,7 +72,7 @@
 }
 ```
 
-`stepfun_status` 只接受空对象。结果最多包含 `authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`（以及配置了 `STEPFUN_ALLOWED_MODELS` 时的只读配置字段 `allowedModels`、`defaultModel`、`defaultEffort`），且类型必须匹配契约 `1.3.0`。当底层 CLI 返回未登录或过期状态（例如 `{"status":"not_ready","reason":"credentials_not_configured"}`）时，映射为 `AUTH_REQUIRED`；`reason`、账号、邮箱、令牌及未知字段一律丢弃。status 不刷新凭据，也不证明真实模型、额度或计费通道可用。
+`stepfun_status` 只接受空对象。结果最多包含 `authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`（以及配置了 `STEPFUN_ALLOWED_MODELS` 时的只读配置字段 `allowedModels`、`defaultModel`；当 `STEPFUN_DEFAULT_EFFORT` 配置了具体枚举值 `off..max` 时还会附带 `defaultEffort`，为 `auto` 时省略），且类型必须匹配契约 `1.3.0`。当底层 CLI 返回未登录或过期状态（例如 `{"status":"not_ready","reason":"credentials_not_configured"}`）时，映射为 `AUTH_REQUIRED`；`reason`、账号、邮箱、令牌及未知字段一律丢弃。status 不刷新凭据，也不证明真实模型、额度或计费通道可用。
 
 `not_ready` 的工具错误示例（注意 Result 中没有 `reason`）：
 
@@ -128,7 +128,7 @@
 
 `content[0].text` 必须是同一个 Result 的 JSON 字符串。消费者可优先读取 `structuredContent`，但应验证两种表示一致。
 
-`effort`（兼容别名 `thinking`）可选枚举为 `off | minimal | low | medium | high | xhigh | max`，无 schema default。选择顺序为显式 `effort`/`thinking` > 选中模型合法 `:level` 后缀 > `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI 默认。显式参数覆盖后缀时传 `--model <base> --thinking <value>`；仅后缀时传 `--model model:high` 且不传 `--thinking`；未知后缀保持原样。若配置了 `STEPFUN_ALLOWED_MODELS`，则选中模型的基础名称必须在白名单内，且 `tools/list` 会在 `model.description` 中简洁列出允许的模型。空基础模型的 `:high` 按来源返回 `INVALID_ARGUMENT`/`CONFIG_ERROR`，非法 env 始终为 `CONFIG_ERROR` 且 `attempts: 0`。status 不使用这些参数。
+`effort`（兼容别名 `thinking`）可选枚举为 `off | minimal | low | medium | high | xhigh | max`，无 schema default。当配置 `STEPFUN_DEFAULT_EFFORT=auto` 时，`tools/list` 会在描述中提示 `mode: auto` 以由 Gemini 按复杂度动态指定 `effort`；否则选择顺序为显式 `effort`/`thinking` > 选中模型合法 `:level` 后缀 > 具体 `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI 默认。显式参数覆盖后缀时传 `--model <base> --thinking <value>`；仅后缀时传 `--model model:high` 且不传 `--thinking`；未知后缀保持原样。若配置了 `STEPFUN_ALLOWED_MODELS`，则选中模型的基础名称必须在白名单内，且 `tools/list` 会在 `model.description` 中简洁列出允许的模型。空基础模型的 `:high` 按来源返回 `INVALID_ARGUMENT`/`CONFIG_ERROR`，非法 env 始终为 `CONFIG_ERROR` 且 `attempts: 0`。status 不使用这些参数。
 
 ### CLI stdout 接受形式
 
@@ -160,7 +160,7 @@
 }
 ```
 
-JSON-RPC 层错误用于无效请求、未知方法、重复活动 ID、超过服务端 `20` 并发上限或服务器内部错误：
+JSON-RPC 层错误用于无效请求、未知方法、重复活动 ID、超过活跃请求上限（`stepfun_delegate` 为 `20`，`stepfun_status` 独立预留 `4`）或服务器内部错误：
 
 ```json
 {"jsonrpc":"2.0","id":99,"error":{"code":-32601,"message":"Method not found."}}

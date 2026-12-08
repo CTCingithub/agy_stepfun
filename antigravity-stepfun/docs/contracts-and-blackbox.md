@@ -26,18 +26,18 @@ npm test
 - MCP 传输：stdio，逐行 JSON-RPC 2.0；协议版本为 `2024-11-05`、`2025-03-26`、`2025-06-18`，默认 `2025-06-18`。
 - 统一结果：`schemaVersion: "1"`，`requestId` 为字符串，状态为 `ok | degraded | error`；错误码恰好 13 个。
 - canonical 推理强度参数是 `effort`，canonical 环境变量是 `STEPFUN_DEFAULT_EFFORT`；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名。
-- `effort` 枚举为 `off | minimal | low | medium | high | xhigh | max`，无 schema default。优先级：显式 `effort`/`thinking` > 选中模型的合法 `:level` 后缀 > `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI 默认。
+- `effort` 枚举为 `off | minimal | low | medium | high | xhigh | max`，无 schema default。`STEPFUN_DEFAULT_EFFORT=auto` 时由 Gemini 在调用侧按任务复杂度决定；否则优先级为：显式 `effort`/`thinking` > 选中模型的合法 `:level` 后缀 > 具体 `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI 默认。
 - 仅使用合法后缀时保留 `--model model:high`，不传 `--thinking`；显式 effort 覆盖后缀时拆为 `--model <base> --thinking <value>`。
 - 配置 `STEPFUN_ALLOWED_MODELS` 后，请求模型去掉合法后缀后必须在白名单内；未配置默认模型时取白名单第一项。
-- `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY` 控制（默认 `2`，范围 `1..20`），超出 FIFO 排队；`stepfun_status` 绕过。写权限 profile 对重叠 canonical 路径加锁。
+- `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY` 控制（默认 `2`，范围 `1..20`），超出 FIFO 排队；`stepfun_status` 绕过且享有独立活跃上限（4）。写权限 profile 对重叠 canonical 路径加锁。
 - `stepfun_status` 只接受 `{}`，固定执行 `step auth check --provider step --json --no-refresh`，不受 model/effort 配置选择影响。
-- status 成功结果只允许 `authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置白名单时的只读 `allowedModels`、`defaultModel`、`defaultEffort`。
+- status 成功结果只允许 `authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置白名单时的只读 `allowedModels`、`defaultModel`、`defaultEffort`（仅当配置了具体级别 `off..max` 时返回，`auto` 时省略以保持契约兼容）。
 - `status: "not_ready"`、已知未登录状态或认证原因映射为 `AUTH_REQUIRED`；`reason`、账号、邮箱、令牌和未知字段不进入 Result。
 - 真实 Step Code JSONL 以 `agent_settled` 或 `agent_end` 且 `willRetry !== true` 结束，从最后一个含可提取文本的 assistant `message_end` 提取文本，跳过 thinking/tool 结构块。
 
-## 2. 单一运行时黑盒原则
+## 2. 单一运行时黑盒探针
 
-仓库只有 `../src/` 一套运行时，不存在根 selector 或 A/B 切换逻辑。`examples/ab/probe.mjs` 是为集成脚本保留的 legacy 路径，仅表示黑盒探针位置，不表示竞速架构。
+仓库以 `../src/` 作为单一运行时入口，黑盒探针脚本位于 `examples/ab/probe.mjs`。
 
 探针只通过 MCP stdio 和 `examples/fake-step.mjs` 观察外部行为：
 
@@ -77,5 +77,5 @@ node examples/ab/probe.mjs .
 
 ## 4. 文档与配置一致性边界
 
-- `/step-worker` 门禁、模型白名单、FIFO 并发、重叠路径写锁和双 MCP 配置是现行工作流的一部分，不是可选竞速行为。Desktop 原生模式使用 `mcp_config.json`，Agent Plugins Spec 模式使用 `mcp.json`，两者启动同一 `src/server.mjs`。
-- Desktop UI、真实模型端到端、Windows 后代进程清理和实际计费未验证；fake 黑盒通过不能替代这些外部验收。
+- `/step-worker` 门禁、模型白名单、`STEPFUN_AUTO_ALLOW_WORKSPACE`、Sidecar 设置热加载、FIFO 并发、重叠路径写锁与双 MCP 配置（`mcp_config.json` / `mcp.json`）均指向同一 `src/server.mjs`。
+- Linux Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁以及本机 `step` 的 `read-only` / 临时仓库 `workspace-write` 链路已完成验证；macOS/Windows Desktop UI、隔离 `full` profile、Windows 后代进程清理和实际计费仍需在目标环境单独验收。

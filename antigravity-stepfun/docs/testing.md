@@ -23,9 +23,9 @@ npm run package:release
 
 作用说明：
 
-- `npm run check`：契约检查、契约测试、`src/server.mjs` 与打包脚本语法检查、以及 `examples/check.mjs` 静态检查。
-- `npm test`：运行 `test/*.test.mjs`（单元测试、重试策略、并发与队列控制、重叠写锁、协议与生命周期、集成、打包入口测试）。
-- `npm run test:integration`：运行统一联调套件（契约、根测试、契约生命周期测试、SDK 互操作测试、静态检查、`examples/ab/probe.mjs .` 单一运行时黑盒矩阵）。`examples/ab/` 是 legacy 路径，不表示 A/B 架构。
+- `npm run check`：契约检查、契约测试、`src/server.mjs`、`sidecars/stepfun_settings/server.mjs`、`scripts/manage-plugin.mjs`、`scripts/upgrade.mjs` 与 `scripts/package-release.mjs` 语法检查，以及 `examples/check.mjs` 静态检查。
+- `npm test`：运行 `test/*.test.mjs`（单元测试、重试策略、并发与队列控制、重叠写锁、协议与生命周期、斜杠门禁与模型/自动工作区放行、Settings Sidecar、插件生命周期管理、集成、打包入口测试）。
+- `npm run test:integration`：运行统一联调套件（契约、根测试、契约生命周期测试、SDK 互操作测试、静态检查、`examples/ab/probe.mjs .` 黑盒测试矩阵）。
 - `npm run bench`：fake CLI 延迟基准回归门禁（`sequentialP95Ms <= 2000`）。
 - `npm run package:release`：执行发布门禁并生成 `dist/` 归档与校验文件。
 
@@ -53,8 +53,9 @@ npm run package:release
 - 统一 Result 与 MCP 文本/结构化表示一致。
 - argv 构造、profile/approval 约束、模型参数、七个 canonical effort 枚举、`STEPFUN_DEFAULT_EFFORT`、后缀/env/显式优先级、off、未知后缀、空模型来源错误、CLI 默认回归，以及 `thinking` 别名兼容/冲突。
 - 路径 realpath/前缀/符号链接边界与重叠写锁（同目录/父子目录串行、互不重叠目录并发）。
-- `STEPFUN_MAX_CONCURRENCY` 并发上限（默认 `2`，`1..20`）、FIFO 排队、`stepfun_status` 绕过队列、排队取消/超时（`attempts: 0`）。
-- 真实 `step` CLI JSONL 事件流解析与多文本块拼接（以 `agent_settled` 或非重试 `agent_end` 收尾）、`stdin` 立即关闭（不挂起）。
+- `STEPFUN_MAX_CONCURRENCY` 并发上限（默认 `2`，`1..20`）、FIFO 排队、`stepfun_status` 绕过队列及独立活跃上限（4）、排队取消/超时（`attempts: 0`）。
+- 真实 `step` CLI JSONL 流式折叠与多文本块拼接（以 `agent_settled` 或非重试 `agent_end` 收尾）、`stdin` 立即关闭（不挂起）。
+- **Step Worker Settings** Sidecar API / 鉴权 / 语言切换 / 热加载设置持久化、`STEPFUN_DEFAULT_EFFORT=auto`（由 Gemini 决定）及新项目首次 `/step-worker` 工作区自动放行。
 - 真实 `step auth check` 已登录（`status: "ready"`）与未登录（`status: "not_ready", reason: "credentials_not_configured"`）形状；`not_ready` 映射为 `AUTH_REQUIRED`，status 只返回安全白名单字段且不泄漏 `reason`。
 - `notifications/progress` 脱敏进度通知与仅限 `EAGAIN`/`ENOMEM` 的受限重试。
 - POSIX 进程组清理、stdout 超限、stderr 降级、超时、取消和 EOF。
@@ -62,8 +63,8 @@ npm run package:release
 
 ### 尚未验证
 
-1. **Antigravity Desktop UI**：未验证本地目录安装、启用、env 生效、UI 卡片元数据、rules/skills 加载、工具展示、宿主审批和沙箱范围。
-2. **宿主内真实联动与隔离 `full`**：本机已通过 MCP stdio 跑通真实 `step 0.1.8`（`step-5`）的 `status`、`read-only` 与临时 Git 仓库 `workspace-write` 端到端链路；但 Desktop 宿主内由 `/step-worker` 驱动的真实联调与隔离 `full` profile 仍待实测。
+1. **macOS / Windows Desktop UI**：Linux 下 Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁已完成实测；macOS 与 Windows 下的 UI 渲染、安装启停和宿主审批范围待在目标系统验证。
+2. **宿主内隔离 `full` profile**：本机已通过 MCP stdio 跑通真实 `step 0.1.8`（`step-5`）的 `status`、`read-only` 与临时 Git 仓库 `workspace-write` 端到端链路；隔离容器内的 `full` profile 仍待实测。
 3. **Windows 进程树**：只验证直接子进程信号，未验证所有后代清理。
 4. **额度与计费**：未测量实际扣减，不提供 Gemini 或 StepFun 节省比例。
 
@@ -136,7 +137,7 @@ node "$plugin\scripts\manage-plugin.mjs" status
 ### 5.3 手动测试常见排障
 
 - **Hook 未触发或报找不到 `node`**：用 `--pin-node` 重新运行 `install` 或 `upgrade`，通过 `manage-plugin.mjs status` 确认 `hookCommand` 已写入绝对 Node 路径，并完全重启 Desktop。
-- **修改配置后未生效**：Desktop 仅在完全退出重启后重载 `hooks.json` 与 MCP `env`。
+- **修改配置后未生效**：通过右侧栏 **Step Worker Settings** 面板保存的设置（模型、默认推理强度、并发数、工作区白名单、日志级别）会在下一次 MCP 调用时热加载生效，无需重启；若手动编辑 `hooks.json`、`mcp_config.json` 或 `mcp.json`，则需完全退出并重启 Desktop。
 - **提示 `PATH_NOT_ALLOWED`**：确认当前工作区路径已列入 `STEPFUN_ALLOWED_ROOTS` 且目录真实存在。
 - **提示 `AUTH_REQUIRED`**：在真实终端执行 `step login` 登录后再重试 `/step-worker` 状态检查。
 

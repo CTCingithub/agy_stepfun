@@ -1,182 +1,92 @@
 # antigravity-stepfun
 
-A zero-dependency Node.js ESM implementation of an Antigravity Agent Plugin + MCP stdio server for **Antigravity Desktop App v2.5+** (v2.25.0+ recommended for the MCP configuration button). Requires **Node.js 24 or newer**. Package name: `antigravity-stepfun`; executable: `agy-stepfun-mcp`. The Antigravity CLI (`agy`) is optional for synchronous checks, not an installation prerequisite.
+A zero-dependency Node.js ESM Antigravity Agent Plugin + MCP stdio server for **Antigravity Desktop App v2.5+** (v2.25.0+ recommended). Requires **Node.js 24 or newer**. Package name: `antigravity-stepfun`; executable: `agy-stepfun-mcp`. The Antigravity CLI (`agy`) is optional, not an installation prerequisite.
 
-It bundles:
+## Bundle Contents
 
-- **MCP tools**:
-  - `stepfun_delegate` runs a coding task through the `step` CLI with an explicit tool, concurrency, and approval policy.
-  - `stepfun_status` runs `step auth check --provider step --json --no-refresh` and returns a strict safe-field whitelist (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only configured `allowedModels`, `defaultModel`, and `defaultEffort` when set).
-- **Slash-command-only & context-minimal bundle**: [`hooks.json`](hooks.json) + [`hooks/slash-gate.mjs`](hooks/slash-gate.mjs) (hard `PreToolUse` gate requiring `/step-worker` for direct and lazy tool calls, plus automatic trust of new project `workspacePaths`), single-line [`rules/AGENTS.md`](rules/AGENTS.md), on-demand [`skills/step-worker/SKILL.md`](skills/step-worker/SKILL.md), [`assets/logo.svg`](assets/logo.svg), Desktop settings UI in [`sidecars/stepfun_settings/`](sidecars/stepfun_settings/sidecar.json), and Desktop plugin metadata in [`plugin.json`](plugin.json).
-- **Dual MCP launch configuration**: [`mcp_config.json`](mcp_config.json) is for Desktop native mode and [`mcp.json`](mcp.json) is for Agent Plugins Spec mode; both start the same [`src/server.mjs`](src/server.mjs).
+- **MCP Tools (`src/server.mjs`)**:
+  - `stepfun_delegate`: runs a coding task through the local `step` CLI under explicit `profile`, `approvalMode`, concurrency, and path constraints.
+  - `stepfun_status`: runs `step auth check --provider step --json --no-refresh` and returns a strict safe-field whitelist (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only `allowedModels`, `defaultModel`, and `defaultEffort` when configured).
+- **Slash Gate & Context Hygiene**:
+  - [`hooks.json`](hooks.json) + [`hooks/slash-gate.mjs`](hooks/slash-gate.mjs): hard `PreToolUse` gate requiring explicit `/step-worker` for both direct and lazy `call_mcp_tool` invocations, plus automatic workspace trust on first `/step-worker` in a new project (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`).
+  - [`rules/AGENTS.md`](rules/AGENTS.md) (1-line always-on rule) and [`skills/step-worker/SKILL.md`](skills/step-worker/SKILL.md) (on-demand delegation workflow).
+- **Settings Sidecar & Plugin Metadata**:
+  - [`sidecars/stepfun_settings/`](sidecars/stepfun_settings/sidecar.json): **Step Worker Settings** web UI (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`), English by default with a persisted `简体中文` language switcher and live hot-reload.
+  - [`plugin.json`](plugin.json) (`displayName`: `"Step Worker"`) and [`assets/logo.svg`](assets/logo.svg).
+- **Dual MCP Launch Configuration**:
+  - [`mcp_config.json`](mcp_config.json) (Desktop native mode) and [`mcp.json`](mcp.json) (Agent Plugins Spec mode); both launch the same [`src/server.mjs`](src/server.mjs).
 
-## Contract and architecture
+## Contract & Architecture
 
-- `contracts/` is the single source of truth for the public contract, currently at version **1.3.0** (Result `schemaVersion` remains `"1"`). Schemas, runtime constants, generated types, and contract tests must stay synchronized.
-- All runtime modules live directly in [`src/`](src/) (`server.mjs`, `service.mjs`, `config.mjs`, `validation.mjs`, `argv.mjs`, `parser.mjs`, `process.mjs`, `paths.mjs`, `result.mjs`, `errors.mjs`, `contract.mjs`). There is no root selector or runtime A/B switching; historical race/candidate directories are retired.
+- [`contracts/`](contracts/FREEZE.md) is the single source of truth for the frozen public contract, currently **1.3.0** (`Result.schemaVersion` is `"1"`). Schemas, runtime constants, generated TypeScript types, and contract tests must stay synchronized.
+- All runtime modules live directly in [`src/`](src/) (`server.mjs`, `service.mjs`, `config.mjs`, `validation.mjs`, `argv.mjs`, `parser.mjs`, `process.mjs`, `paths.mjs`, `result.mjs`, `errors.mjs`, `contract.mjs`).
 
-See [`docs/contracts-and-blackbox.md`](docs/contracts-and-blackbox.md) for contract rules and the single-runtime black-box probe matrix.
+See [`docs/contracts-and-blackbox.md`](docs/contracts-and-blackbox.md) for contract rules and the black-box probe matrix.
 
-## Quota routing boundaries
+## Quota Routing Boundaries
 
-Gemini remains the orchestrator and final synthesizer. This plugin delegates heavy coding work to the local Step Code CLI; it is a routing mechanism, not a billing guarantee. OAuth login, Step Plan subscription quota, and Open Platform API-key billing are distinct channels. The plugin does not convert between them, and an OAuth `ready` status does not prove Step Plan subscription or any particular billing source. No Gemini-credit savings ratio is claimed; actual usage must be measured on the target account and workload.
+Gemini remains the orchestrator and final synthesizer. This plugin delegates heavy coding work to the local Step Code CLI; it is a routing mechanism, not a billing or credit-savings guarantee. OAuth login, Step Plan subscription quota, and Open Platform API-key billing are separate channels, and an OAuth `ready` status does not prove Step Plan subscription or any particular billing source.
 
-## Installation and usage
+## Plugin Lifecycle CLI (`manage-plugin.mjs`)
 
-You can install directly from **Customizations > Installed** in Antigravity Desktop App, or run the cross-platform Node CLI (`scripts/manage-plugin.mjs`) inside `antigravity-stepfun/`. The official Desktop plugin paths are:
+Install via **Customizations > Installed** in Antigravity Desktop (pointing to `antigravity-stepfun/`), or manage self-contained installations into `~/.gemini/config/plugins/antigravity-stepfun/` (Linux/macOS), `%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\` (Windows), or `<workspace>/.agents/plugins/antigravity-stepfun/` using [`scripts/manage-plugin.mjs`](scripts/manage-plugin.mjs) (and aliases `npm run plugin:install`, `npm run plugin:upgrade`, `npm run plugin:uninstall`):
 
-- Workspace: `<workspace>/.agents/plugins/antigravity-stepfun/` (`<workspace>\.agents\plugins\antigravity-stepfun\` on Windows)
-- Global: `~/.gemini/config/plugins/antigravity-stepfun/` (`%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\` on Windows)
+```sh
+# Install globally and pin Node across mcp_config.json, mcp.json, hooks.json, and sidecar.json
+# (--models and --roots are optional; e.g. --models "step-5" --roots "/path/to/workspace")
+node scripts/manage-plugin.mjs install --pin-node
 
-### Install, upgrade, and uninstall (`node`)
-
-All lifecycle operations run through `scripts/manage-plugin.mjs` (and the convenience self-upgrader `scripts/upgrade.mjs`, plus `npm run plugin:install`, `npm run plugin:upgrade`, and `npm run plugin:uninstall`). It stages a self-contained plugin bundle (including `scripts/upgrade.mjs`, `scripts/manage-plugin.mjs`, `scripts/release-files.mjs`, and `.install-meta.json`, without `test/`, `dist/`, or `.tmp/`), pins `--pin-node` / `--node-bin` across both MCP configs and `hooks.json`, verifies the installed MCP entrypoint responds to `initialize` + `tools/list`, replaces directories atomically, and leaves `~/.gemini/config/config.json` untouched.
-
-#### Windows (PowerShell)
-
-Fully quit Antigravity Desktop App before running `upgrade` or `uninstall` on Windows so open file handles do not block directory replacement. Pass `--pin-node` to record `node.exe`'s full path, and pass `--step-bin` if `step.exe` is not on your system `PATH`:
-
-```powershell
-# Global install (%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\)
-node scripts\manage-plugin.mjs install --roots "C:\path\to\workspace" --models "step-3.5-flash" --pin-node
-
-# Workspace-only install (<workspace>\.agents\plugins\antigravity-stepfun\)
-node scripts\manage-plugin.mjs install --scope workspace --workspace "C:\path\to\project" --models "step-3.5-flash" --pin-node
-
-# Overwrite an existing install cleanly (resets env/command unless upgrade is used)
-node scripts\manage-plugin.mjs install --roots "C:\path\to\workspace" --models "step-3.5-flash" --pin-node --force
-
-# Upgrade (preserves existing command, hooks.json & env values, removes legacy STEPFUN_CANDIDATE_ID)
-node scripts\manage-plugin.mjs upgrade
-
-# Self-upgrade directly from inside the installed folder
-node "%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\scripts\upgrade.mjs"
-
-# Inspect installed status
-node "%USERPROFILE%\.gemini\config\plugins\antigravity-stepfun\scripts\manage-plugin.mjs" status
-
-# Upgrade if installed, or install fresh if missing
-node scripts\manage-plugin.mjs upgrade --install-if-missing
-
-# Uninstall (verifies plugin.json before deleting)
-node scripts\manage-plugin.mjs uninstall
-
-# Uninstall workspace copy without erroring if already absent
-node scripts\manage-plugin.mjs uninstall --scope workspace --workspace "C:\path\to\project" --if-present
-```
-
-#### macOS
-
-Finder-launched Desktop App usually does not inherit Homebrew or NVM `PATH`, so `--pin-node` is recommended on macOS. If `step` lives in Homebrew or another custom path outside `/usr/local/bin`, `~/.local/bin`, and `~/.stepcode/bin`, pass `--step-bin`:
-
-```bash
-# Global install (~/.gemini/config/plugins/antigravity-stepfun/)
-node scripts/manage-plugin.mjs install --roots "/Users/you/projects/workspace" --models "step-3.5-flash" --pin-node
-
-# If step is installed via Homebrew:
-node scripts/manage-plugin.mjs install --roots "/Users/you/projects/workspace" --models "step-3.5-flash" --pin-node --step-bin /opt/homebrew/bin/step
-
-# Workspace-only install (<workspace>/.agents/plugins/antigravity-stepfun/)
-node scripts/manage-plugin.mjs install --scope workspace --workspace /Users/you/projects/project --models "step-3.5-flash" --pin-node
-
-# Upgrade (preserves existing command, hooks.json & env values, removes legacy STEPFUN_CANDIDATE_ID)
+# Upgrade existing install (preserves non-sensitive env & pinned commands)
 node scripts/manage-plugin.mjs upgrade
 
-# Self-upgrade directly from inside the installed folder
+# Self-upgrade directly from an installed plugin directory
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
 
-# Inspect installed status
+# Inspect installed state, pinned commands, and non-sensitive config
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
 
-# Upgrade if installed, or install fresh if missing
-node scripts/manage-plugin.mjs upgrade --install-if-missing
-
-# Uninstall (verifies plugin.json before deleting)
+# Uninstall cleanly
 node scripts/manage-plugin.mjs uninstall
-
-# Uninstall workspace copy without erroring if already absent
-node scripts/manage-plugin.mjs uninstall --scope workspace --workspace /Users/you/projects/project --if-present
 ```
 
-#### Linux
+Each installed directory bundles `scripts/upgrade.mjs`, `scripts/manage-plugin.mjs`, `scripts/release-files.mjs`, `sidecars/stepfun_settings/`, `LICENSE`, and `.install-meta.json` (leaving `test/`, `dist/`, `.tmp/`, and `~/.gemini/config/config.json` untouched). Fully quit and restart Antigravity Desktop after install, upgrade, or uninstall.
 
-Pass `--pin-node` if `node` is managed by NVM, Volta, or fnm so GUI Desktop App uses its exact executable path:
+Key CLI flags (full Windows/macOS/Linux walkthrough in [`docs/desktop-installation.md`](docs/desktop-installation.md)):
 
-```bash
-# Global install (~/.gemini/config/plugins/antigravity-stepfun/)
-node scripts/manage-plugin.mjs install --roots "/home/you/projects/workspace" --models "step-3.5-flash" --pin-node
+- `--scope <global|workspace>` (default `global`), `--workspace <dir>`, `--target <dir>`, `--source <dir>`
+- `--roots <d1,d2,...>`, `--models <m1,m2,...>`, `--default-model <name>`, `--effort <auto|off|minimal|low|medium|high|xhigh|max>`, `--concurrency <1..20>`
+- `--step-bin <path>`, `--node-bin <path>` / `--pin-node` (pins `mcp_config.json`, `mcp.json`, `hooks.json`, and `sidecars/stepfun_settings/sidecar.json`)
+- `--force`, `--install-if-missing`, `--if-present`, `--dry-run`, `-h` / `--help`
 
-# Workspace-only install (<workspace>/.agents/plugins/antigravity-stepfun/)
-node scripts/manage-plugin.mjs install --scope workspace --workspace /home/you/projects/project --models "step-3.5-flash" --pin-node
+### Direct stdio Client
 
-# Overwrite an existing install cleanly
-node scripts/manage-plugin.mjs install --roots "/home/you/projects/workspace" --models "step-3.5-flash" --pin-node --force
-
-# Upgrade (preserves existing command, hooks.json & env values, removes legacy STEPFUN_CANDIDATE_ID)
-node scripts/manage-plugin.mjs upgrade
-
-# Self-upgrade directly from inside the installed folder
-node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
-
-# Inspect installed status
-node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
-
-# Upgrade if installed, or install fresh if missing
-node scripts/manage-plugin.mjs upgrade --install-if-missing
-
-# Uninstall (verifies plugin.json before deleting)
-node scripts/manage-plugin.mjs uninstall
-
-# Uninstall workspace copy without erroring if already absent
-node scripts/manage-plugin.mjs uninstall --scope workspace --workspace /home/you/projects/project --if-present
-```
-
-Common flags across `scripts/manage-plugin.mjs`:
-
-- `--scope global|workspace` (default `global`) and `--workspace <dir>` (default current directory when `--scope workspace`) or `--target <dir>` (exact plugin directory).
-- `--roots <comma-separated>` (`STEPFUN_ALLOWED_ROOTS`; defaults to `--workspace` when installing with `--scope workspace`), `--models <comma-separated>` (`STEPFUN_ALLOWED_MODELS`), `--default-model <name>`, `--effort <off|minimal|low|medium|high|xhigh|max>`, `--concurrency <1-20>`.
-- `--step-bin <path>`, `--node-bin <path>` / `--pin-node` (writes the resolved `node` executable path into `mcp_config.json`, `mcp.json`, and `hooks.json`).
-- `--source <dir>` (explicit source `antigravity-stepfun/` directory; when upgrading from inside an installed plugin folder, `.install-meta.json` supplies the recorded source automatically).
-- `--force`, `--install-if-missing`, `--if-present`, `--dry-run`, `--help` (and `status` action to inspect the installed bundle).
-
-After installing, upgrading, or uninstalling, enable/check the plugin if needed and **fully quit and restart Antigravity Desktop App**. These installation steps are **not yet verified in the Desktop UI**. See the [official Plugins documentation](https://antigravity.google/docs/plugins).
-
-`plugin.json` declares the plugin metadata (`displayName`, `logo`, `suggestedPrompts`), while `mcp_config.json` (native Desktop mode) and `mcp.json` (`enable-agent-plugins-spec` mode) start the same server (`src/server.mjs`) with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` expansion plus default `"STEPFUN_MAX_CONCURRENCY": "2"`.
-
-For a direct stdio client, run `node src/server.mjs` (or `agy-stepfun-mcp` after `npm link`). Standard output is reserved for newline-delimited JSON-RPC 2.0; operational logs are JSON lines on standard error. The server accepts MCP protocol versions `2024-11-05`, `2025-03-26`, and `2025-06-18`. An unsupported or missing requested version receives `2025-06-18`, the server's preferred version.
-
-The `step` CLI must already be installed and authenticated. The server does not refresh credentials and never persists prompts, CLI output, or credentials. Closing stdin cancels every active operation, waits for child cleanup, and exits without emitting late responses.
+Run `node src/server.mjs` (or `agy-stepfun-mcp` after `npm link`). Standard output carries newline-delimited JSON-RPC 2.0; sanitized operational JSON-line logs write to `stderr` and `${PLUGIN_DATA}/logs/step-worker.log` (auto-rotated at 2 MiB to `.1`). Accepted MCP protocol versions are `2024-11-05`, `2025-03-26`, and `2025-06-18` (defaulting to `2025-06-18`). Closing stdin cancels active calls, cleans up child processes, and exits without late responses.
 
 ## Configuration
 
-Desktop GUI-launched MCP processes may not inherit shell `export` values. After installing the plugin, you can open the built-in **Step Worker Settings** Sidecar panel from the Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`) — English by default with a `简体中文` language switcher — to manage free-form allowed models, default effort, max concurrency, workspace roots (auto-allowed on first `/step-worker` in a new project by default), and operational logs (`${PLUGIN_DATA}/logs/step-worker.log`, with a Clear Logs button). Changes are saved to `${PLUGIN_DATA}/state/settings.json`, mirrored to `mcp_config.json` / `mcp.json`, and hot-reloaded by `src/server.mjs` without restarting Desktop. `stepfun.env.example` is a non-sensitive template only. Never put tokens or API keys in any of these files.
+Desktop GUI-launched MCP processes may not inherit shell `export` values. After installing, open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`) — English default with `简体中文` switcher — to configure free-form allowed models, default model, default reasoning effort, max concurrency, workspace roots, and operational logs. Saving writes `${PLUGIN_DATA}/state/settings.json` and mirrors into `mcp_config.json` / `mcp.json`; `src/server.mjs` hot-reloads changes on the next MCP call without restarting Desktop. [`stepfun.env.example`](stepfun.env.example) provides a non-sensitive template. Never put tokens or API keys in configuration files.
 
-When `STEPFUN_STEP_BIN` is unset, empty, or `"step"`, and `"step"` is not on `PATH`, the server probes common POSIX user install locations (`~/.stepcode/bin/step`, `~/.local/bin/step`, `/opt/homebrew/bin/step`, `/usr/local/bin/step`) or Windows user locations (`%USERPROFILE%\.stepcode\bin\step.exe`, `%LOCALAPPDATA%\stepcode\bin\step.exe`) before falling back to `"step"`. If `node` or `step` is still not found, set absolute paths via `command` or `STEPFUN_STEP_BIN`.
+When `STEPFUN_STEP_BIN` is unset, empty, or `"step"`, and `"step"` is not on `PATH`, the server probes POSIX user paths (`~/.stepcode/bin/step`, `~/.local/bin/step`, `/opt/homebrew/bin/step`, `/usr/local/bin/step`) or Windows user paths (`%USERPROFILE%\.stepcode\bin\step.exe`, `%LOCALAPPDATA%\stepcode\bin\step.exe`) before falling back to `"step"`.
 
-Delegate calls require an absolute `cwd` contained by at least one root in `STEPFUN_ALLOWED_ROOTS`. Separate multiple roots with commas:
-
-```sh
-export STEPFUN_ALLOWED_ROOTS="/workspace/project,/workspace/shared"
-```
-
-Both the requested directory and allowed roots are resolved with `realpath`, so segment-prefix paths and symlink escapes are rejected. With no configured roots, delegation fails with `PATH_NOT_ALLOWED`.
+Delegate calls require an absolute `cwd` inside at least one root in `STEPFUN_ALLOWED_ROOTS` (verified via `realpath` against segment-prefix and symlink escapes). By default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`), `/step-worker` automatically trusts host `workspacePaths` into `settings.json` and MCP configs on first use in a new project.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `STEPFUN_STEP_BIN` | `step` (with POSIX fallback probe) | CLI executable |
-| `STEPFUN_ALLOWED_ROOTS` | unset | Required comma-separated absolute delegate roots |
-| `STEPFUN_MAX_CONCURRENCY` | `2` | Maximum concurrent `stepfun_delegate` CLI runs (`1..20`); excess calls queue FIFO (`stepfun_status` bypasses) |
-| `STEPFUN_ALLOWED_MODELS` | unset | Optional comma-separated allowlist of base StepFun model names; defaults `STEPFUN_DEFAULT_MODEL` to the first entry if unset |
-| `STEPFUN_DEFAULT_TIMEOUT_MS` | `120000` | Default delegate timeout, including queue wait + CLI execution; status uses it as its deadline because status has no timeout argument |
-| `STEPFUN_MAX_TIMEOUT_MS` | `600000` | Maximum accepted delegate timeout |
-| `STEPFUN_DEFAULT_MODEL` | unset | Model used when a call omits `model`; empty is unset, whitespace-only is invalid |
-| `STEPFUN_DEFAULT_EFFORT` | `auto` (templates) / unset | `auto` (Decided by Gemini), `off`..`max`, or empty (CLI default); alias `STEPFUN_DEFAULT_THINKING`; invalid or conflicting values return `CONFIG_ERROR` |
+| `STEPFUN_STEP_BIN` | `step` (auto-probes POSIX & Windows paths) | Step Code CLI executable |
+| `STEPFUN_ALLOWED_ROOTS` | unset | Comma-separated absolute delegate root directories |
+| `STEPFUN_AUTO_ALLOW_WORKSPACE` | `true` | Auto-add new project `workspacePaths` on first `/step-worker` |
+| `STEPFUN_MAX_CONCURRENCY` | `2` | Maximum concurrent `stepfun_delegate` runs (`1..20`); excess queues FIFO (`stepfun_status` bypasses) |
+| `STEPFUN_ALLOWED_MODELS` | unset | Optional comma-separated allowlist of base model names (no `:effort` suffix) |
+| `STEPFUN_DEFAULT_MODEL` | unset | Default model when omitted (falls back to first allowed model if `STEPFUN_ALLOWED_MODELS` is set) |
+| `STEPFUN_DEFAULT_EFFORT` | `auto` (templates) / unset | `auto` (Decided by Gemini), `off..max`, or empty (CLI default); alias `STEPFUN_DEFAULT_THINKING` |
+| `STEPFUN_DEFAULT_TIMEOUT_MS` | `120000` | Default timeout (covers queue wait + CLI execution; shared deadline for status) |
+| `STEPFUN_MAX_TIMEOUT_MS` | `600000` | Maximum accepted `timeoutMs` |
 | `STEPFUN_MAX_OUTPUT_BYTES` | `1048576` | Maximum retained CLI stdout |
 | `STEPFUN_MAX_STDERR_BYTES` | `65536` | Maximum retained CLI stderr |
-| `STEPFUN_ENABLE_RETRY` | `false` | Opt-in bounded retry for eligible transient pre-start spawn failures |
+| `STEPFUN_ENABLE_RETRY` | `false` | Opt-in bounded retry (`true` only) for eligible pre-start spawn errors |
 | `STEPFUN_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
-
-`STEPFUN_STATE_DIR` and `STEPFUN_LOG_DIR` are supplied by the plugin host; this implementation does not use them for persistence. The legacy `STEPFUN_CANDIDATE_ID` has no runtime selection semantics: do not set or rely on it, and remove it from old non-sensitive configuration copies.
+| `STEPFUN_STATE_DIR` | `${PLUGIN_DATA}/state` | Stores non-sensitive `settings.json` for live hot-reload |
+| `STEPFUN_LOG_DIR` | `${PLUGIN_DATA}/logs` | Stores sanitized `step-worker.log` (2 MiB auto-rotation; never prompts, output, or credentials) |
 
 ## Tools
 
@@ -194,15 +104,15 @@ Both the requested directory and allowed roots are resolved with `realpath`, so 
 }
 ```
 
-Only `prompt` and `cwd` are required. Unknown properties, blank prompts, and blank/whitespace-only models are rejected. When `STEPFUN_ALLOWED_MODELS` is set, `model` (after stripping any `:level` suffix) must belong to that allowlist and `tools/list` concisely lists the allowed models. Optional `effort` (and backward-compatible alias `thinking`) accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`.
+Only `prompt` and `cwd` are required. Unknown properties, blank prompts, and blank/whitespace-only models are rejected (`INVALID_ARGUMENT`). When `STEPFUN_ALLOWED_MODELS` is set, the base model (after stripping any `:level` suffix) must belong to that allowlist. Optional `effort` (compatibility alias `thinking`) accepts `off | minimal | low | medium | high | xhigh | max`.
 
-Reasoning effort is selected in order: explicit `effort`/`thinking` > recognized `:level` suffix on the selected model > `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI default. When `params._meta.progressToken` is supplied by the MCP host, the server emits sanitized `notifications/progress` updates (`queued`, `started`, safe Step CLI lifecycle milestones, and periodic heartbeats).
+Effort precedence: explicit `effort`/`thinking` > recognized `:level` suffix on selected model > concrete `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI default. When `STEPFUN_DEFAULT_EFFORT=auto`, `tools/list` signals `mode: auto` so Gemini selects `effort` per task while keeping the canonical `effort` schema unchanged. When `params._meta.progressToken` is provided, sanitized `notifications/progress` events (`queued`, `started`, safe CLI milestones, heartbeats) are emitted.
 
-Tools follow the official `<plugin-name>_<server-name>` namespace, expected here as `antigravity-stepfun_stepfun`. The logical tool names remain `stepfun_delegate` and `stepfun_status`.
+Host-namespaced tools follow `<plugin-name>_<server-name>` (typically `antigravity-stepfun_stepfun`); logical tool names remain `stepfun_delegate` and `stepfun_status`.
 
 | Profile | CLI tool policy | Retry eligibility |
 | --- | --- | --- |
-| `read-only` (default) | `--tools read,grep,find,ls` | Eligible when retry is enabled |
+| `read-only` (default) | `--tools read,grep,find,ls` | Eligible when `STEPFUN_ENABLE_RETRY=true` |
 | `workspace-write` | `--tools read,grep,find,ls,edit,write` | Never retried; serialized across overlapping paths |
 | `full` | `--tools read,grep,find,ls,edit,write,bash,powershell` | Never retried; serialized across overlapping paths |
 
@@ -210,20 +120,20 @@ Tools follow the official `<plugin-name>_<server-name>` namespace, expected here
 
 ### `stepfun_status`
 
-Accepts `{}` only and invokes `step auth check --provider step --json --no-refresh`. Only whitelisted fields (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`) can appear in `result`; when `STEPFUN_ALLOWED_MODELS` is configured, read-only `allowedModels`, `defaultModel`, and `defaultEffort` may also appear. Unauthenticated states (including `{"status":"not_ready","reason":"credentials_not_configured"}`) map to `AUTH_REQUIRED` without leaking `reason`, account, email, token, or unknown fields. Status does not refresh credentials or prove model, quota, or billing availability.
+Accepts `{}` only and invokes `step auth check --provider step --json --no-refresh`. Has an independent active-call cap (4) so it is never blocked when `stepfun_delegate` reaches its 20-call saturation cap. Only whitelisted fields (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only `allowedModels`, `defaultModel`, and `defaultEffort` when configured with a concrete effort — omitted when `auto`) can appear in `result`. Unauthenticated states (such as `not_ready`) map to `AUTH_REQUIRED` without leaking `reason`, account, email, token, or unknown fields.
 
-## Result contract, lifecycle, and SDK
+## Result Contract, Lifecycle & SDK
 
-Every tool call returns the unified `Result` envelope (`schemaVersion: "1"`) in both `content[0].text` and `structuredContent`.
+Every tool call returns the unified `Result` envelope (`schemaVersion: "1"`) identically in `content[0].text` and `structuredContent`.
 
-- **Concurrency & write locks**: `stepfun_delegate` calls exceeding `STEPFUN_MAX_CONCURRENCY` wait in a FIFO queue bounded by `timeoutMs` and client cancellation (`notifications/cancelled`); queued failures report `meta.attempts: 0`. Write profiles (`workspace-write`, `full`) also serialize whenever canonical `cwd` paths overlap (parent/child/same directory).
-- **CLI output**: accepts a single JSON object, unambiguous JSONL with one terminal event, and real Step Code JSONL ending in `agent_settled` or non-retry `agent_end`; streaming Step Code JSONL folds intermediate `thinking`/`toolCall`/`tool_execution_*` events so long runs do not hit `STEPFUN_MAX_OUTPUT_BYTES` prematurely, and final assistant text is extracted without thinking/tool blocks.
-- **Process lifecycle**: `stdio: ["ignore", "pipe", "pipe"]` ensures non-interactive `step` runs never hang waiting on stdin. Timeout, output overflow, cancellation, and stdin EOF send `SIGTERM`, then `SIGKILL` after two seconds if needed (targeting the process group on POSIX).
-- **SDK**: The zero-dependency Node.js ESM SDK is in [`sdk/`](sdk/) (`connect()`, `McpClient`, `PendingCall`, `McpClientError`, `SDK_ERROR_CODES`, and re-exported contract types). Run `node sdk/examples/usage.mjs` to exercise the SDK against a fake server.
+- **Concurrency & write locks**: `stepfun_delegate` calls beyond `STEPFUN_MAX_CONCURRENCY` wait in a FIFO queue bounded by `timeoutMs` and client cancellation (`meta.attempts: 0`). Write profiles (`workspace-write`, `full`) serialize on overlapping canonical `cwd` paths.
+- **CLI output**: accepts single JSON objects, unambiguous JSONL, and real Step Code JSONL ending in `agent_settled` or non-retry `agent_end`; streaming folding drops ephemeral intermediate `thinking`/`toolCall`/`tool_execution_*` events before `STEPFUN_MAX_OUTPUT_BYTES` checks and extracts only final assistant text.
+- **Process lifecycle**: `stdio: ["ignore", "pipe", "pipe"]` prevents stdin hangs. Timeout, output limit, cancellation, and stdin EOF send `SIGTERM`, escalating to `SIGKILL` after 2 seconds (process group on POSIX).
+- **SDK**: Zero-dependency Node.js ESM SDK in [`sdk/`](sdk/index.mjs) (`connect()`, `McpClient`, `PendingCall`, `McpClientError`, `SDK_ERROR_CODES`, and contract types). Run `node sdk/examples/usage.mjs` to exercise it against a fake server.
 
-## Development and release
+## Development & Release
 
-Run the full verification suite from this directory:
+Run verification from `antigravity-stepfun/`:
 
 ```sh
 npm run check
@@ -233,4 +143,4 @@ npm run bench
 npm run package:release
 ```
 
-`dist/` contains generated release archives, `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` after running `npm run package:release`. **No `npm publish` has been performed.** Desktop UI verification, real-model end-to-end delegation, Windows descendant-process cleanup, and real-account billing measurements remain pending.
+`npm run package:release` generates `dist/` archives (`v0.1.0`), `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` (`"private": true`; **no `npm publish` has been executed**). Automated suites + Linux Desktop **Step Worker Settings** UI / `/step-worker` gate + local `step` CLI `read-only` & temp-repo `workspace-write` smoke runs are verified; Windows descendant-process cleanup, isolated `full` profile, macOS/Windows Desktop UI, and real-account billing/savings remain unverified.

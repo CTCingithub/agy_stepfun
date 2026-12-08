@@ -26,7 +26,7 @@
 
 ### 数据与凭据
 
-- status 使用严格字段白名单（`authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置模型白名单时的只读 `allowedModels`、`defaultModel`、`defaultEffort`）；未知账号、邮箱、令牌、`reason` 和未来字段直接丢弃。
+- status 使用严格字段白名单（`authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置模型白名单时的只读 `allowedModels`、`defaultModel` 和具体配置时的 `defaultEffort` — 为 `auto` 时省略）；未知账号、邮箱、令牌、`reason` 和未来字段直接丢弃。
 - `status: "not_ready"`、已知未登录状态或认证原因映射为 `AUTH_REQUIRED`；status 不刷新凭据，也不证明模型、额度或计费通道可用。
 - 真实 Step Code JSONL 以 `agent_settled` 或非重试 `agent_end` 收尾；流式解析实时折叠中间 `thinking` / `toolCall` / `tool_execution_*` 事件并只提取最终 assistant 文本，避免大工具输出触发误杀。
 - 委派失败时，仅对受控 stderr 尾部做固定枚举分类（如 `auth_required` 映射为 `AUTH_REQUIRED`，`rate_limited` / `model_not_found` / `network_error` 写入脱敏 `details.hint`），绝不把原始 stderr 文本放入 Result 或日志。
@@ -101,10 +101,10 @@
 | 现象 | 检查 |
 | --- | --- |
 | Desktop 中找不到 node/step | 用 `command -v` 获取绝对路径，写入 MCP command 或 `STEPFUN_STEP_BIN`，完全重启 Desktop |
-| export 不生效 | GUI 进程可能不继承 shell；使用 Desktop MCP 配置或在当前模式的配置文件中设置非敏感 env（原生模式 `mcp_config.json`，Agent Plugins 模式 `mcp.json`） |
-| 并发数调整未生效 | 检查 `STEPFUN_MAX_CONCURRENCY` 是否在 `1..20` 内，并在修改后完全重启 Desktop |
-| delegate 返回 PATH_NOT_ALLOWED | `cwd` 是否绝对、存在、realpath 后仍在白名单内 |
-| 返回 CLI_NOT_FOUND | 可执行文件路径、权限、Desktop 用户 PATH（POSIX 默认仅回退探测常见 user bin） |
+| export 不生效 | GUI 进程可能不继承 shell；优先在 Desktop 右侧栏打开 **Step Worker Settings** 面板修改（热加载生效，无需重启），或写入当前模式的 `mcp_config.json` / `mcp.json` 后完全重启 Desktop |
+| 并发数调整未生效 | 检查 `STEPFUN_MAX_CONCURRENCY` 是否在 `1..20` 内；通过 **Step Worker Settings** 面板保存会在下一次调用生效，手动改 JSON 需完全重启 Desktop |
+| delegate 返回 PATH_NOT_ALLOWED | `cwd` 是否绝对、存在、realpath 后仍在白名单内；新项目首次使用 `/step-worker` 默认自动加入（`STEPFUN_AUTO_ALLOW_WORKSPACE=true`），也可在 **Step Worker Settings** 面板中维护 |
+| 返回 CLI_NOT_FOUND | 可执行文件路径、权限、Desktop 用户 PATH（自动探测 POSIX 与 Windows 常见安装路径，仍找不到可设 `STEPFUN_STEP_BIN`） |
 | 返回 AUTH_REQUIRED | 在真实终端运行 `step login` 后重试 status；不要粘贴认证输出 |
 | status 成功但模型调用失败 | status 只证明 CLI 可报告状态，不证明模型、额度或计费通道可用 |
 | effort 未按预期生效 | 检查显式 `effort`、模型合法后缀、`STEPFUN_DEFAULT_EFFORT` 的优先级；仅后缀时不传 `--thinking` |
@@ -117,7 +117,7 @@
 
 ## 6. 未验证边界
 
-- Antigravity Desktop 本地目录安装、启用、env 注入、UI 展示和宿主审批交互。
-- 真实模型端到端委派、Gemini 审阅与最终汇总。
+- macOS / Windows 下的 Antigravity Desktop UI 与宿主审批交互（Linux **Step Worker Settings** 面板与 `/step-worker` 门禁已完成实测）。
+- 隔离环境下的 `full` profile 真实执行。
 - Windows 子进程树彻底清理。
 - 真实账号下的实际额度、计费来源和任何节省比例。

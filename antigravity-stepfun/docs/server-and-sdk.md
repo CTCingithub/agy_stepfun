@@ -10,15 +10,15 @@
 node src/server.mjs
 ```
 
-安装后也可使用包内可执行入口 `agy-stepfun-mcp`。服务端从 stdin 读取逐行 JSON-RPC，向 stdout 写协议消息，向 stderr 写安全 JSON 日志。
+安装后也可使用包内可执行入口 `agy-stepfun-mcp`。服务端从 stdin 读取逐行 JSON-RPC，向 stdout 写协议消息，同时向 `stderr` 与 `${PLUGIN_DATA}/logs/step-worker.log`（当配置 `STEPFUN_LOG_DIR` 时，达 2 MiB 自动轮转）写安全 JSON 日志，并从 `STEPFUN_STATE_DIR/settings.json` 热加载界面配置。
 
 生命周期规则：
 
-- 用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；宿主门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径。
-- Gemini 从 `STEPFUN_ALLOWED_MODELS` 选择 `model`，并设置 canonical `effort`；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名。
+- 用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；宿主门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径，并在新项目首次调用时按 `STEPFUN_AUTO_ALLOW_WORKSPACE` 自动放行工作区。
+- Gemini 从 `STEPFUN_ALLOWED_MODELS` 选择 `model`，并按 `effort` 策略设置推理强度（`STEPFUN_DEFAULT_EFFORT=auto` 时由 Gemini 决定；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名）。
 - `initialize`、`notifications/initialized`、`ping`、`tools/list` 和 `tools/call` 由 MCP 客户端驱动。
 - 同一 `id` 的新 `tools/call` 会在活动期间被拒绝（`-32600`），保留原活动请求。
-- `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）控制，超出上限的请求进入 FIFO 队列；`stepfun_status` 不受并发限制阻塞。
+- `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）控制，超出上限的请求进入 FIFO 队列；`stepfun_status` 不受并发限制阻塞并享有独立活跃请求上限（4）。
 - 写权限 profile（`workspace-write`、`full`）在 canonical 路径存在包含关系（同目录或父子目录）时自动串行；锁与并发槽在成功、失败、取消或超时后释放。
 - 超时、取消、stdout 超限和 stdin EOF 都进入统一终止流程；子进程以 `stdio: ["ignore", "pipe", "pipe"]` 启动，不会因等待 stdin EOF 而挂起。
 - POSIX：`SIGTERM`，2 秒后必要时 `SIGKILL`，目标是独立进程组。

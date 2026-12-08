@@ -22,7 +22,7 @@ async function exists(filePath) {
 }
 
 test("parseCliArgs parses actions, flags, --flag=value, and --help", () => {
-  assert.match(usageText(), /manage-plugin\.mjs <install\|upgrade\|uninstall>/);
+  assert.match(usageText(), /manage-plugin\.mjs <install\|upgrade\|uninstall\|status>/);
   assert.deepEqual(parseCliArgs(["--help"]), { help: true, action: null });
   assert.deepEqual(parseCliArgs(["install", "-h"]), { help: true, action: "install" });
 

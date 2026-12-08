@@ -36,7 +36,7 @@ const BOOLEAN_FLAGS = new Map([
 
 export function usageText() {
   return `Usage:
-  node scripts/manage-plugin.mjs <install|upgrade|uninstall> [options]
+  node scripts/manage-plugin.mjs <install|upgrade|uninstall|status> [options]
 
 Actions:
   install     Install the clean plugin bundle to Antigravity Desktop global or workspace plugins dir
@@ -52,11 +52,11 @@ Options:
   --roots <d1,d2,...>         Set STEPFUN_ALLOWED_ROOTS (workspace install defaults to workspace dir)
   --models <m1,m2,...>        Set STEPFUN_ALLOWED_MODELS (base StepFun model names)
   --default-model <model>     Set STEPFUN_DEFAULT_MODEL
-  --effort <level>            Set STEPFUN_DEFAULT_EFFORT (off|minimal|low|medium|high|xhigh|max)
+  --effort <level>            Set STEPFUN_DEFAULT_EFFORT (auto|off|minimal|low|medium|high|xhigh|max)
   --concurrency <1..20>       Set STEPFUN_MAX_CONCURRENCY (default: 2)
   --step-bin <path>           Set STEPFUN_STEP_BIN
-  --node-bin <path>           Set MCP server & hook command executable path
-  --pin-node                  Pin MCP server & hook commands to the current Node binary
+  --node-bin <path>           Set MCP server, hook & sidecar command executable path
+  --pin-node                  Pin MCP server, hook & sidecar commands to the current Node binary
   --force                     install: overwrite existing dir; uninstall: skip plugin.json name check
   --install-if-missing        upgrade: install cleanly if target does not exist yet
   --if-present                uninstall: exit 0 cleanly if target does not exist
