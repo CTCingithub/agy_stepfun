@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antigravity-stepfun.local/contracts/result.schema.json",
+  "title": "Unified StepFun tool Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "tool", "requestId", "status", "result", "error", "meta"],
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "tool": { "enum": ["stepfun_delegate", "stepfun_status"] },
+    "requestId": { "type": "string" },
+    "status": { "enum": ["ok", "degraded", "error"] },
+    "result": {
+      "oneOf": [
+        { "$ref": "delegate-result.schema.json" },
+        { "$ref": "status-result.schema.json" },
+        { "type": "null" }
+      ]
+    },
+    "error": {
+      "oneOf": [
+        { "$ref": "error.schema.json" },
+        { "type": "null" }
+      ]
+    },
+    "meta": { "$ref": "#/$defs/meta" }
+  },
+  "$defs": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["durationMs", "attempts", "exitCode", "truncated", "degradedReason"],
+      "properties": {
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "exitCode": { "type": ["integer", "null"] },
+        "truncated": { "type": "boolean" },
+        "degradedReason": { "enum": [null, "stderr_truncated"] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "error" } }, "required": ["status"] },
+      "then": {
+        "properties": {
+          "result": { "type": "null" },
+          "error": { "$ref": "error.schema.json" }
+        }
+      },
+      "else": {
+        "properties": {
+          "error": { "type": "null" },
+          "result": { "oneOf": [{ "$ref": "delegate-result.schema.json" }, { "$ref": "status-result.schema.json" }] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "degraded" } }, "required": ["status"] },
+      "then": {
+        "properties": {
+          "meta": {
+            "properties": {
+              "truncated": { "const": true },
+              "degradedReason": { "const": "stderr_truncated" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "tool": { "const": "stepfun_delegate" } }, "required": ["tool"] },
+      "then": {
+        "properties": {
+          "result": { "if": { "type": "object" }, "then": { "$ref": "delegate-result.schema.json" } }
+        }
+      },
+      "else": {
+        "properties": {
+          "result": { "if": { "type": "object" }, "then": { "$ref": "status-result.schema.json" } }
+        }
+      }
+    }
+  ]
+}

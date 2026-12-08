@@ -1,0 +1,9 @@
+node_modules/
+coverage/
+*.log
+.env
+.env.*
+test/.tmp/
+dist/
+.schema-cache/
+.release-*/

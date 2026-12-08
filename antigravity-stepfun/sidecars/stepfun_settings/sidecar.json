@@ -1,0 +1,20 @@
+{
+  "command": "node",
+  "args": [
+    "server.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Step Worker Settings",
+  "description": "Configure Step Worker allowed models, default effort, max concurrency, workspace roots, and logs.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Step Worker Settings",
+    "views": [
+      {
+        "title": "Step Worker Settings",
+        "path": "/ui.html",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      }
+    ]
+  }
+}

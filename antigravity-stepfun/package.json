@@ -1,0 +1,38 @@
+{
+  "name": "antigravity-stepfun",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "types": "./sdk/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./sdk/index.d.ts",
+      "import": "./sdk/index.mjs"
+    },
+    "./contracts": {
+      "types": "./contracts/index.d.ts",
+      "import": "./contracts/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "description": "Antigravity Agent Plugin exposing StepFun delegation and authentication status over MCP.",
+  "bin": {
+    "agy-stepfun-mcp": "./src/server.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:all": "npm run test:integration",
+    "check": "npm run check:contracts && npm run test:contracts && node --check src/server.mjs && node --check sidecars/stepfun_settings/server.mjs && node --check scripts/manage-plugin.mjs && node --check scripts/upgrade.mjs && node --check scripts/package-release.mjs && node examples/check.mjs",
+    "test:integration": "node scripts/integration.mjs",
+    "package:release": "node scripts/package-release.mjs",
+    "bench": "node scripts/benchmark.mjs",
+    "check:contracts": "node contracts/scripts/check-contracts.mjs",
+    "test:contracts": "node --test contracts/test/*.test.mjs",
+    "plugin:install": "node scripts/manage-plugin.mjs install",
+    "plugin:upgrade": "node scripts/manage-plugin.mjs upgrade",
+    "plugin:uninstall": "node scripts/manage-plugin.mjs uninstall"
+  }
+}

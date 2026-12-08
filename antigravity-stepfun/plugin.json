@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-stepfun",
+  "displayName": "Step Worker",
+  "version": "0.1.0",
+  "description": "Delegate coding tasks via /step-worker with user-configured Step CLI models, Gemini-controlled effort, and bounded concurrency.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/step-worker Check Step CLI authentication status and configured models",
+    "/step-worker Audit this workspace architecture in read-only mode using low effort",
+    "/step-worker Refactor the target module with medium effort, then review the diff"
+  ]
+}

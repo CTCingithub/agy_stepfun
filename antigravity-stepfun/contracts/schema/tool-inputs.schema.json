@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antigravity-stepfun.local/contracts/tool-inputs.schema.json",
+  "title": "StepFun MCP tool input schemas",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stepfun_delegate", "stepfun_status"],
+  "properties": {
+    "stepfun_delegate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt", "cwd"],
+      "properties": {
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 32000, "pattern": "\\S", "description": "Coding task to delegate." },
+        "cwd": { "type": "string", "minLength": 1, "description": "Absolute directory in STEPFUN_ALLOWED_ROOTS." },
+        "model": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Optional model name (supports :level suffix)." },
+        "effort": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort (alias: thinking)." },
+        "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Alias for effort." },
+        "profile": { "type": "string", "enum": ["read-only", "workspace-write", "full"], "default": "read-only" },
+        "approvalMode": { "type": "string", "enum": ["deny", "allow"], "default": "deny" },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000, "default": 120000 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "profile": { "const": "full" } }, "required": ["profile"] },
+          "then": { "properties": { "approvalMode": { "const": "allow" } }, "required": ["approvalMode"] }
+        }
+      ]
+    },
+    "stepfun_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  }
+}

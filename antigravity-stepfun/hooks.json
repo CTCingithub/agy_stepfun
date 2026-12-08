@@ -1,0 +1,16 @@
+{
+  "step-worker-slash-gate": {
+    "PreToolUse": [
+      {
+        "matcher": ".*(stepfun|call_mcp_tool).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/slash-gate.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "stepfun": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "./src/server.mjs"
+      ],
+      "cwd": "${PLUGIN_ROOT}/",
+      "env": {
+        "STEPFUN_STEP_BIN": "",
+        "STEPFUN_ALLOWED_ROOTS": "",
+        "STEPFUN_MAX_CONCURRENCY": "2",
+        "STEPFUN_ALLOWED_MODELS": "",
+        "STEPFUN_DEFAULT_MODEL": "",
+        "STEPFUN_DEFAULT_EFFORT": "auto",
+        "STEPFUN_STATE_DIR": "${PLUGIN_DATA}/state",
+        "STEPFUN_LOG_DIR": "${PLUGIN_DATA}/logs"
+      }
+    }
+  }
+}

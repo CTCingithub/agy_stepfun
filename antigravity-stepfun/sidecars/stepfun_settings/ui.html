@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Step Worker Settings</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-primary: var(--vscode-editor-background, #16181d);
+      --bg-surface: var(--vscode-sideBar-background, #1e2128);
+      --bg-input: var(--vscode-input-background, #111318);
+      --bg-select-option: #1b1f27;
+      --fg-select-option: #eef1f6;
+      --text-primary: var(--vscode-editor-foreground, #eef1f6);
+      --text-muted: var(--vscode-descriptionForeground, #9aa4b2);
+      --border: var(--vscode-panel-border, rgba(255, 255, 255, 0.14));
+      --accent: var(--vscode-button-background, #3b82f6);
+      --accent-hover: var(--vscode-button-hoverBackground, #2563eb);
+      --accent-fg: var(--vscode-button-foreground, #ffffff);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg-select-option: #ffffff;
+      --fg-select-option: #1f2328;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .container { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .header-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .lang-picker { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+    .lang-picker select { width: auto; padding: 4px 8px; font-family: var(--font-sans); font-size: 12px; }
+    .title { margin: 0; font-size: 16px; font-weight: 600; }
+    .subtitle { margin: 2px 0 0; color: var(--text-muted); font-size: 12px; }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-title { margin: 0; font-size: 13px; font-weight: 600; }
+
+    .status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    label { font-weight: 500; font-size: 12.5px; }
+    .hint { color: var(--text-muted); font-size: 11.5px; }
+
+    input[type="text"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background-color: var(--bg-input);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    select, select option {
+      background-color: var(--bg-select-option);
+      color: var(--fg-select-option);
+    }
+    textarea { min-height: 68px; resize: vertical; }
+    input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+
+    .input-with-btn { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
+    .range-row { display: grid; grid-template-columns: 1fr 84px; gap: 10px; align-items: center; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 520px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] { margin-top: 2px; accent-color: var(--accent); }
+    .checkbox-label { display: flex; flex-direction: column; gap: 2px; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; min-height: 24px; }
+    .chip-wrap {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      overflow: hidden;
+    }
+    .chip-wrap.active { border-color: var(--accent); }
+    .chip-btn {
+      border: 0;
+      border-radius: 0;
+      padding: 3px 8px;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .chip-wrap.active .chip-btn { color: #93c5fd; }
+    .chip-del {
+      border: 0;
+      border-left: 1px solid var(--border);
+      border-radius: 0;
+      padding: 3px 7px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      line-height: 1;
+    }
+    .chip-del:hover { color: var(--err); }
+
+    button {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--bg-input);
+      color: var(--text-primary);
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+    button.primary:hover { background: var(--accent-hover); }
+    button.small { padding: 4px 9px; font-size: 11.5px; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    details summary { cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--text-muted); }
+    details[open] summary { color: var(--text-primary); margin-bottom: 10px; }
+    .advanced-body { display: flex; flex-direction: column; gap: 10px; }
+
+    .log-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+    }
+    .log-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .log-levels-list { margin: 0; padding-left: 16px; color: var(--text-muted); font-size: 11.5px; }
+
+    .actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .actions-right { display: flex; gap: 8px; }
+    .banner {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      display: none;
+    }
+    .banner.show { display: block; }
+    .banner.ok { border-color: rgba(34, 197, 94, 0.5); color: #86efac; background: rgba(34, 197, 94, 0.08); }
+    .banner.err { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; background: rgba(239, 68, 68, 0.08); }
+    .meta-path { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1 class="title" data-i18n="title">Step Worker Settings</h1>
+        <p class="subtitle" data-i18n="subtitle">Configure allowed models, default effort, concurrency, and workspace roots. Changes apply immediately without restarting Desktop.</p>
+      </div>
+      <div class="header-controls">
+        <label class="lang-picker">
+          <span data-i18n="languageLabel">Language</span>
+          <select id="uiLang" aria-label="Language">
+            <option value="en">English</option>
+            <option value="zh-CN">简体中文</option>
+          </select>
+        </label>
+        <button id="btnRefresh" type="button" class="small" data-i18n="refreshBtn">Refresh</button>
+      </div>
+    </div>
+
+    <div id="banner" class="banner" role="status"></div>
+
+    <section class="card">
+      <div class="status-row">
+        <div class="badge">
+          <span id="authDot" class="dot"></span>
+          <span id="authText">Step CLI Status: Not checked</span>
+        </div>
+        <button id="btnCheckAuth" type="button" class="small" data-i18n="checkAuthBtn">Check Step Auth</button>
+      </div>
+      <div class="hint" data-i18n="authHint">Shows only safe status fields. Credentials remain managed by terminal <code>step login</code> and are never stored here.</div>
+    </section>
+
+    <form id="settingsForm" class="card">
+      <h2 class="card-title" data-i18n="modelsSectionTitle">Models &amp; Reasoning</h2>
+
+      <div class="field">
+        <label for="modelInput" data-i18n="allowedModelsLabel">Allowed Models</label>
+        <div class="input-with-btn">
+          <input id="modelInput" type="text" placeholder="e.g. step-3.7-flash, step-5 (Enter or Add)" data-i18n-placeholder="allowedModelsPlaceholder" />
+          <button id="btnAddModel" type="button" class="small" data-i18n="addModelBtn">Add</button>
+        </div>
+        <div class="hint" data-i18n="allowedModelsHint">Free-form base model names (no <code>:high</code> suffix). Separate multiple entries with commas or newlines. Leave empty to allow any model; click a tag to set Default Model.</div>
+        <div id="modelChips" class="chips"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="defaultModelSelect" data-i18n="defaultModelLabel">Default Model</label>
+          <select id="defaultModelSelect" style="display:none;"></select>
+          <input id="defaultModelInput" type="text" placeholder="Defaults to first allowed model if empty" data-i18n-placeholder="defaultModelPlaceholder" />
+        </div>
+
+        <div class="field">
+          <label for="defaultEffort" data-i18n="defaultEffortLabel">Default Reasoning Effort</label>
+          <select id="defaultEffort">
+            <option value="auto" data-i18n="effortAuto">Decided by Gemini (auto)</option>
+            <option value="" data-i18n="effortCliDefault">Follow Step CLI default</option>
+            <option value="off">off</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+        </div>
+      </div>
+
+      <h2 class="card-title" style="margin-top:4px;" data-i18n="workspaceSectionTitle">Concurrency &amp; Workspace Permissions</h2>
+
+      <div class="field">
+        <div class="field-header">
+          <label for="maxConcurrencyNum" data-i18n="maxConcurrencyLabel">Max Concurrent Tasks</label>
+          <span class="hint" data-i18n="maxConcurrencyHint">Range 1–20 (default 2)</span>
+        </div>
+        <div class="range-row">
+          <input id="maxConcurrencyRange" type="range" min="1" max="20" step="1" value="2" />
+          <input id="maxConcurrencyNum" type="number" min="1" max="20" step="1" value="2" />
+        </div>
+      </div>
+
+      <label class="checkbox-row" for="autoAllowWorkspace">
+        <input id="autoAllowWorkspace" type="checkbox" checked />
+        <span class="checkbox-label">
+          <span style="font-weight:500;font-size:12.5px;" data-i18n="autoAllowLabel">Auto-allow new project workspaces on first /step-worker</span>
+          <span class="hint" data-i18n="autoAllowHint">Automatically adds the active project workspace root when you run /step-worker in a new project.</span>
+        </span>
+      </label>
+
+      <div class="field">
+        <div class="field-header">
+          <label for="allowedRoots" data-i18n="allowedRootsLabel">Allowed Workspace Roots</label>
+          <button id="btnAddWorkspace" type="button" class="small" disabled data-i18n="addWorkspaceBtn">+ Add Current Workspace</button>
+        </div>
+        <textarea id="allowedRoots" placeholder="One absolute directory path per line or comma-separated" data-i18n-placeholder="allowedRootsPlaceholder"></textarea>
+        <div class="hint" data-i18n="allowedRootsHint">Only these directories and their subdirectories are permitted for /step-worker tasks (validated via realpath).</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="defaultTimeoutMs" data-i18n="defaultTimeoutLabel">Default Timeout (ms)</label>
+          <input id="defaultTimeoutMs" type="number" min="1000" max="600000" step="1000" value="120000" />
+        </div>
+        <div class="field">
+          <label for="maxTimeoutMs" data-i18n="maxTimeoutLabel">Max Timeout (ms)</label>
+          <input id="maxTimeoutMs" type="number" min="1000" max="600000" step="1000" value="600000" />
+        </div>
+      </div>
+
+      <details>
+        <summary data-i18n="advancedTitle">Advanced Options (CLI Path / Retry / Logging)</summary>
+        <div class="advanced-body">
+          <div class="field">
+            <label for="stepBin" data-i18n="stepBinLabel">Step CLI Executable Path</label>
+            <input id="stepBin" type="text" placeholder="Leave blank or step to auto-detect PATH & common locations" data-i18n-placeholder="stepBinPlaceholder" />
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="enableRetry" data-i18n="retryLabel">Pre-start Transient Retry</label>
+              <select id="enableRetry">
+                <option value="false" data-i18n="retryFalse">Disabled (recommended)</option>
+                <option value="true" data-i18n="retryTrue">Enabled (read-only/status EAGAIN/ENOMEM only)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="logLevel" data-i18n="logLevelLabel">Log Level</label>
+              <select id="logLevel">
+                <option value="info" data-i18n="logLevelInfo">info (all tool call summaries)</option>
+                <option value="warn" data-i18n="logLevelWarn">warn (warnings & errors)</option>
+                <option value="error" data-i18n="logLevelError">error (failures only)</option>
+                <option value="debug" data-i18n="logLevelDebug">debug (verbose diagnostics)</option>
+                <option value="silent" data-i18n="logLevelSilent">silent (disabled)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="log-box">
+            <div class="log-row">
+              <span style="font-weight:500;font-size:12px;" data-i18n="logFileTitle">Operational Log File (sanitized JSON, rotates at 2 MiB)</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="logSizeText" class="hint">0 B</span>
+                <button id="btnClearLogs" type="button" class="small" data-i18n="clearLogsBtn">Clear Logs</button>
+              </div>
+            </div>
+            <div id="logFilePath" class="meta-path"></div>
+            <ul class="log-levels-list">
+              <li data-i18n="logExplain1"><b>info</b> (default): logs request ID, tool name, status/error code, duration, and exit code. Never logs prompts, code, or tokens.</li>
+              <li data-i18n="logExplain2"><b>error / warn</b>: logs failures only; <b>debug</b>: includes diagnostic events; <b>silent</b>: writes no logs.</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
+      <div class="actions">
+        <span id="settingsPath" class="meta-path"></span>
+        <div class="actions-right">
+          <button id="btnReset" type="button" data-i18n="resetBtn">Reset Overrides</button>
+          <button id="btnSave" type="submit" class="primary" data-i18n="saveBtn">Save Settings (Apply Live)</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <script>
+    const boot = window.__SIDECAR_BOOT__ || {};
+    const params = new URLSearchParams(window.location.search);
+    const sidecarAuth = params.get("token") || boot.auth || boot.token || "";
+    let activeWorkspacePaths = [];
+    let allowedModelsList = [];
+    let currentLang = "en";
+    let lastAuthState = { kind: "idle", detail: "" };
+    let lastSettingsFile = "";
+    let lastLogFile = "";
+    let lastLogBytes = 0;
+
+    const I18N = {
+      en: {
+        title: "Step Worker Settings",
+        subtitle: "Configure allowed models, default effort, concurrency, and workspace roots. Changes apply immediately without restarting Desktop.",
+        languageLabel: "Language",
+        refreshBtn: "Refresh",
+        checkAuthBtn: "Check Step Auth",
+        authHint: "Shows only safe status fields. Credentials remain managed by terminal <code>step login</code> and are never stored here.",
+        modelsSectionTitle: "Models & Reasoning",
+        allowedModelsLabel: "Allowed Models",
+        allowedModelsPlaceholder: "e.g. step-3.7-flash, step-5 (Enter or Add)",
+        addModelBtn: "Add",
+        allowedModelsHint: "Free-form base model names (no <code>:high</code> suffix). Separate multiple entries with commas or newlines. Leave empty to allow any model; click a tag to set Default Model.",
+        defaultModelLabel: "Default Model",
+        defaultModelPlaceholder: "Optional default model when unrestricted",
+        defaultEffortLabel: "Default Reasoning Effort",
+        effortAuto: "Decided by Gemini (auto)",
+        effortCliDefault: "Follow Step CLI default",
+        workspaceSectionTitle: "Concurrency & Workspace Permissions",
+        maxConcurrencyLabel: "Max Concurrent Tasks",
+        maxConcurrencyHint: "Range 1–20 (default 2)",
+        autoAllowLabel: "Auto-allow new project workspaces on first /step-worker",
+        autoAllowHint: "Automatically adds the active project workspace root when you run /step-worker in a new project.",
+        allowedRootsLabel: "Allowed Workspace Roots",
+        addWorkspaceBtn: "+ Add Current Workspace",
+        allowedRootsPlaceholder: "One absolute directory path per line or comma-separated",
+        allowedRootsHint: "Only these directories and their subdirectories are permitted for /step-worker tasks (validated via realpath).",
+        defaultTimeoutLabel: "Default Timeout (ms)",
+        maxTimeoutLabel: "Max Timeout (ms)",
+        advancedTitle: "Advanced Options (CLI Path / Retry / Logging)",
+        stepBinLabel: "Step CLI Executable Path",
+        stepBinPlaceholder: "Leave blank or step to auto-detect PATH & common locations",
+        retryLabel: "Pre-start Transient Retry",
+        retryFalse: "Disabled (recommended)",
+        retryTrue: "Enabled (read-only/status EAGAIN/ENOMEM only)",
+        logLevelLabel: "Log Level",
+        logLevelInfo: "info (all tool call summaries)",
+        logLevelWarn: "warn (warnings & errors)",
+        logLevelError: "error (failures only)",
+        logLevelDebug: "debug (verbose diagnostics)",
+        logLevelSilent: "silent (disabled)",
+        logFileTitle: "Operational Log File (sanitized JSON, rotates at 2 MiB)",
+        clearLogsBtn: "Clear Logs",
+        logExplain1: "<b>info</b> (default): logs request ID, tool name, status/error code, duration, and exit code. Never logs prompts, code, or tokens.",
+        logExplain2: "<b>error / warn</b>: logs failures only; <b>debug</b>: includes diagnostic events; <b>silent</b>: writes no logs.",
+        resetBtn: "Reset Overrides",
+        saveBtn: "Save Settings (Apply Live)",
+        authIdle: "Step CLI Status: Not checked",
+        authChecking: "Checking Step CLI authentication...",
+        authReady: "Step CLI Ready",
+        authRequired: "Not logged in: run step login in terminal",
+        authError: "Status error",
+        authFailed: "Check failed",
+        settingsPathPrefix: "Settings file: ",
+        logPathPrefix: "Log file: ",
+        emptyModelsHint: "No model restriction configured (any model accepted).",
+        chipDefaultTitle: "Click to set as Default Model",
+        chipRemoveTitle: "Remove model",
+        savedMsg: "Settings saved and active immediately for future /step-worker calls.",
+        modelsSavedMsg: "Allowed models and default model saved.",
+        resetMsg: "Overrides cleared and baseline defaults restored.",
+        logsClearedMsg: "Operational log files cleared.",
+        saveFailPrefix: "Save failed: ",
+        loadFailPrefix: "Failed to load settings: ",
+        resetFailPrefix: "Reset failed: ",
+        clearLogsFailPrefix: "Failed to clear logs: ",
+        configErrorPrefix: "Active configuration error"
+      },
+      "zh-CN": {
+        title: "Step Worker 设置",
+        subtitle: "在此配置允许的模型、默认推理强度、并发数与工作区根目录。保存后自动热生效，无需重启 Desktop。",
+        languageLabel: "语言",
+        refreshBtn: "刷新",
+        checkAuthBtn: "检测 Step 登录状态",
+        authHint: "仅展示安全状态字段；登录凭据仍由终端 <code>step login</code> 管理，不在此存储或显示。",
+        modelsSectionTitle: "模型与推理配置",
+        allowedModelsLabel: "允许使用的模型列表",
+        allowedModelsPlaceholder: "例如：step-3.7-flash, step-5（回车或点击添加）",
+        addModelBtn: "添加",
+        allowedModelsHint: "可自由输入任意基础模型名（不要带 <code>:high</code> 等后缀），支持中英文逗号或换行批量粘贴；留空不限制，点击标签可设为默认模型。",
+        defaultModelLabel: "默认模型",
+        defaultModelPlaceholder: "未限制模型时可选填默认模型",
+        defaultEffortLabel: "默认推理强度",
+        effortAuto: "由 Gemini 决定 (auto)",
+        effortCliDefault: "跟随 Step CLI 默认",
+        workspaceSectionTitle: "并发与工作区权限",
+        maxConcurrencyLabel: "最大并发任务数",
+        maxConcurrencyHint: "范围 1–20（默认 2）",
+        autoAllowLabel: "新项目首次使用 /step-worker 时自动加入允许工作区",
+        autoAllowHint: "在新项目中首次触发 /step-worker 时，自动将当前宿主工作区根目录加入白名单。",
+        allowedRootsLabel: "允许的工作区根目录",
+        addWorkspaceBtn: "+ 添加当前工作区",
+        allowedRootsPlaceholder: "每行或逗号分隔一个绝对目录路径",
+        allowedRootsHint: "仅允许在以上目录及其子目录内执行 /step-worker 任务（按 realpath 校验）。",
+        defaultTimeoutLabel: "默认超时 (ms)",
+        maxTimeoutLabel: "最大超时 (ms)",
+        advancedTitle: "高级选项（CLI 路径 / 重试 / 日志）",
+        stepBinLabel: "Step CLI 可执行文件路径",
+        stepBinPlaceholder: "留空或填 step 将自动探测 PATH 及常见安装目录",
+        retryLabel: "启动前瞬态错误重试",
+        retryFalse: "关闭（推荐）",
+        retryTrue: "开启（仅只读/status 的 EAGAIN/ENOMEM）",
+        logLevelLabel: "日志级别",
+        logLevelInfo: "info（记录每次调用摘要）",
+        logLevelWarn: "warn（警告与错误）",
+        logLevelError: "error（仅记录失败）",
+        logLevelDebug: "debug（详细诊断日志）",
+        logLevelSilent: "silent（完全关闭）",
+        logFileTitle: "运维日志文件（脱敏 JSON，2 MiB 自动轮转）",
+        clearLogsBtn: "清理日志",
+        logExplain1: "<b>info</b>（默认）：记录 requestId、工具名、错误码、耗时与退出码；绝不记录提示词、代码或凭据。",
+        logExplain2: "<b>error / warn</b>：仅记录失败；<b>debug</b>：包含详细诊断；<b>silent</b>：不输出任何日志。",
+        resetBtn: "重置覆盖",
+        saveBtn: "保存设置（立即生效）",
+        authIdle: "Step CLI 状态：未检测",
+        authChecking: "正在检测 Step CLI 登录状态...",
+        authReady: "Step CLI 已就绪",
+        authRequired: "未登录：请在终端运行 step login",
+        authError: "状态异常",
+        authFailed: "检测失败",
+        settingsPathPrefix: "配置文件：",
+        logPathPrefix: "日志路径：",
+        emptyModelsHint: "当前未限制模型（可自由使用任意模型）。",
+        chipDefaultTitle: "点击设为默认模型",
+        chipRemoveTitle: "移除模型",
+        savedMsg: "设置已保存并热生效（下次调用 /step-worker 即使用新配置）。",
+        modelsSavedMsg: "允许模型列表与默认模型已自动保存。",
+        resetMsg: "已清除覆盖设置并恢复默认基线配置。",
+        logsClearedMsg: "运维日志文件已清理。",
+        saveFailPrefix: "保存失败：",
+        loadFailPrefix: "加载设置失败：",
+        resetFailPrefix: "重置失败：",
+        clearLogsFailPrefix: "清理日志失败：",
+        configErrorPrefix: "当前配置存在错误"
+      }
+    };
+
+    const els = {
+      banner: document.getElementById("banner"),
+      uiLang: document.getElementById("uiLang"),
+      authDot: document.getElementById("authDot"),
+      authText: document.getElementById("authText"),
+      btnCheckAuth: document.getElementById("btnCheckAuth"),
+      btnRefresh: document.getElementById("btnRefresh"),
+      btnAddModel: document.getElementById("btnAddModel"),
+      btnAddWorkspace: document.getElementById("btnAddWorkspace"),
+      btnClearLogs: document.getElementById("btnClearLogs"),
+      btnReset: document.getElementById("btnReset"),
+      btnSave: document.getElementById("btnSave"),
+      form: document.getElementById("settingsForm"),
+      modelInput: document.getElementById("modelInput"),
+      modelChips: document.getElementById("modelChips"),
+      defaultModelSelect: document.getElementById("defaultModelSelect"),
+      defaultModelInput: document.getElementById("defaultModelInput"),
+      defaultEffort: document.getElementById("defaultEffort"),
+      maxConcurrencyRange: document.getElementById("maxConcurrencyRange"),
+      maxConcurrencyNum: document.getElementById("maxConcurrencyNum"),
+      autoAllowWorkspace: document.getElementById("autoAllowWorkspace"),
+      allowedRoots: document.getElementById("allowedRoots"),
+      defaultTimeoutMs: document.getElementById("defaultTimeoutMs"),
+      maxTimeoutMs: document.getElementById("maxTimeoutMs"),
+      stepBin: document.getElementById("stepBin"),
+      enableRetry: document.getElementById("enableRetry"),
+      logLevel: document.getElementById("logLevel"),
+      logFilePath: document.getElementById("logFilePath"),
+      logSizeText: document.getElementById("logSizeText"),
+      settingsPath: document.getElementById("settingsPath")
+    };
+
+    function t(key) {
+      return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+    }
+
+    function formatBytes(bytes) {
+      const val = Number(bytes) || 0;
+      if (val < 1024) return `${val} B`;
+      if (val < 1024 * 1024) return `${(val / 1024).toFixed(1)} KB`;
+      return `${(val / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function renderAuthBadge() {
+      if (lastAuthState.kind === "idle") {
+        els.authDot.className = "dot";
+        els.authText.textContent = t("authIdle");
+      } else if (lastAuthState.kind === "checking") {
+        els.authDot.className = "dot warn";
+        els.authText.textContent = t("authChecking");
+      } else if (lastAuthState.kind === "ready") {
+        els.authDot.className = "dot ok";
+        els.authText.textContent = `${t("authReady")}${lastAuthState.detail ? ` (${lastAuthState.detail})` : ""}`;
+      } else if (lastAuthState.kind === "auth_required") {
+        els.authDot.className = "dot err";
+        els.authText.textContent = t("authRequired");
+      } else {
+        els.authDot.className = "dot err";
+        els.authText.textContent = `${t(lastAuthState.kind === "error" ? "authError" : "authFailed")}: ${lastAuthState.detail}`;
+      }
+    }
+
+    function applyTranslations() {
+      document.documentElement.lang = currentLang === "zh-CN" ? "zh-CN" : "en";
+      document.title = t("title");
+      for (const el of document.querySelectorAll("[data-i18n]")) {
+        const key = el.getAttribute("data-i18n");
+        const val = t(key);
+        if (val.includes("<")) el.innerHTML = val;
+        else el.textContent = val;
+      }
+      for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+        el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+      }
+      els.settingsPath.textContent = lastSettingsFile ? `${t("settingsPathPrefix")}${lastSettingsFile}` : "";
+      els.logFilePath.textContent = lastLogFile ? `${t("logPathPrefix")}${lastLogFile}` : "";
+      els.logSizeText.textContent = formatBytes(lastLogBytes);
+      renderAuthBadge();
+      renderModelChips();
+    }
+
+    function showBanner(type, text) {
+      els.banner.className = `banner show ${type}`;
+      els.banner.textContent = text;
+    }
+
+    function clearBanner() {
+      els.banner.className = "banner";
+      els.banner.textContent = "";
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (!headers.has("Content-Type") && options.body) {
+        headers.set("Content-Type", "application/json");
+      }
+      if (sidecarAuth) headers.set("X-Sidecar-Token", sidecarAuth);
+      const res = await fetch(url, { ...options, headers });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function fileUriToLocalPath(uri) {
+      if (typeof uri !== "string") return "";
+      if (!uri.startsWith("file://")) return uri.trim();
+      try {
+        const parsed = new URL(uri);
+        let decoded = decodeURIComponent(parsed.pathname || "");
+        if (/^\/[A-Za-z]:\//u.test(decoded)) decoded = decoded.slice(1);
+        return decoded;
+      } catch {
+        return "";
+      }
+    }
+
+    function parseRootsText(text) {
+      return text.split(/[\r\n,]+/u).map((item) => item.trim()).filter(Boolean);
+    }
+
+    function splitModelsText(text) {
+      return String(text || "").split(/[,，;；\r\n]+/u).map((s) => s.trim()).filter(Boolean);
+    }
+
+    function getDefaultModelValue() {
+      return allowedModelsList.length > 0
+        ? els.defaultModelSelect.value.trim()
+        : els.defaultModelInput.value.trim();
+    }
+
+    function setDefaultModelValue(value) {
+      const next = String(value || "").trim();
+      els.defaultModelInput.value = next;
+      if (allowedModelsList.length > 0) {
+        els.defaultModelSelect.value = next || allowedModelsList[0];
+      }
+    }
+
+    function syncDefaultModelWithAllowed() {
+      const currentDefault = getDefaultModelValue();
+      if (allowedModelsList.length === 0) return;
+      const baseDefault = currentDefault.includes(":")
+        ? currentDefault.slice(0, currentDefault.lastIndexOf(":"))
+        : currentDefault;
+      if (!currentDefault || (!allowedModelsList.includes(baseDefault) && !allowedModelsList.includes(currentDefault))) {
+        setDefaultModelValue(allowedModelsList[0]);
+      }
+    }
+
+    async function persistModelSelection(prevList, prevDefault) {
+      clearBanner();
+      try {
+        const saved = await apiFetch("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            STEPFUN_ALLOWED_MODELS: allowedModelsList.join(","),
+            STEPFUN_DEFAULT_MODEL: getDefaultModelValue()
+          })
+        });
+        allowedModelsList = splitModelsText(saved.settings?.STEPFUN_ALLOWED_MODELS || "");
+        renderModelChips(saved.settings?.STEPFUN_DEFAULT_MODEL || "");
+        showBanner("ok", t("modelsSavedMsg"));
+      } catch (err) {
+        allowedModelsList = prevList;
+        renderModelChips(prevDefault);
+        showBanner("err", `${t("saveFailPrefix")}${err.message}`);
+      }
+    }
+
+    function addModelsFromInput({ persist = false } = {}) {
+      const incoming = splitModelsText(els.modelInput.value);
+      if (incoming.length === 0) return false;
+      const prevList = [...allowedModelsList];
+      const prevDefault = getDefaultModelValue();
+      const seen = new Set(allowedModelsList);
+      for (const item of incoming) {
+        if (!seen.has(item)) {
+          seen.add(item);
+          allowedModelsList.push(item);
+        }
+      }
+      els.modelInput.value = "";
+      syncDefaultModelWithAllowed();
+      renderModelChips();
+      if (persist) {
+        void persistModelSelection(prevList, prevDefault);
+      }
+      return true;
+    }
+
+    function renderModelChips(overrideDefault) {
+      const currentDefault = overrideDefault !== undefined ? String(overrideDefault || "").trim() : getDefaultModelValue();
+      els.modelChips.innerHTML = "";
+      els.defaultModelSelect.innerHTML = "";
+      if (allowedModelsList.length === 0) {
+        els.defaultModelSelect.style.display = "none";
+        els.defaultModelInput.style.display = "";
+        els.defaultModelInput.value = currentDefault;
+        const emptyHint = document.createElement("span");
+        emptyHint.className = "hint";
+        emptyHint.textContent = t("emptyModelsHint");
+        els.modelChips.appendChild(emptyHint);
+        return;
+      }
+
+      els.defaultModelSelect.style.display = "";
+      els.defaultModelInput.style.display = "none";
+      for (const model of allowedModelsList) {
+        const opt = document.createElement("option");
+        opt.value = model;
+        opt.textContent = model;
+        els.defaultModelSelect.appendChild(opt);
+      }
+      if (currentDefault && !allowedModelsList.includes(currentDefault)) {
+        const customOpt = document.createElement("option");
+        customOpt.value = currentDefault;
+        customOpt.textContent = currentDefault;
+        els.defaultModelSelect.appendChild(customOpt);
+      }
+      const selectedDefault = currentDefault && (allowedModelsList.includes(currentDefault) || els.defaultModelSelect.querySelector(`option[value="${CSS.escape(currentDefault)}"]`))
+        ? currentDefault
+        : allowedModelsList[0];
+      els.defaultModelSelect.value = selectedDefault;
+      els.defaultModelInput.value = selectedDefault;
+
+      for (const model of allowedModelsList) {
+        const wrap = document.createElement("span");
+        const isActive = selectedDefault === model;
+        wrap.className = `chip-wrap${isActive ? " active" : ""}`;
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip-btn";
+        btn.textContent = model;
+        btn.title = t("chipDefaultTitle");
+        btn.addEventListener("click", () => {
+          const prevList = [...allowedModelsList];
+          const prevDefault = getDefaultModelValue();
+          setDefaultModelValue(model);
+          renderModelChips(model);
+          void persistModelSelection(prevList, prevDefault);
+        });
+
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "chip-del";
+        del.textContent = "×";
+        del.title = t("chipRemoveTitle");
+        del.setAttribute("aria-label", `Remove ${model}`);
+        del.addEventListener("click", () => {
+          const prevList = [...allowedModelsList];
+          const prevDefault = getDefaultModelValue();
+          allowedModelsList = allowedModelsList.filter((item) => item !== model);
+          const nextDefault = allowedModelsList.length === 0
+            ? ""
+            : (prevDefault === model ? allowedModelsList[0] : prevDefault);
+          renderModelChips(nextDefault);
+          void persistModelSelection(prevList, prevDefault);
+        });
+
+        wrap.appendChild(btn);
+        wrap.appendChild(del);
+        els.modelChips.appendChild(wrap);
+      }
+    }
+
+    function detectDarkFromCssValue(colorStr) {
+      if (typeof colorStr !== "string") return null;
+      const hex = colorStr.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/iu);
+      if (!hex) return null;
+      const raw = hex[1].length === 3
+        ? hex[1].split("").map((c) => c + c).join("")
+        : hex[1];
+      const r = Number.parseInt(raw.slice(0, 2), 16);
+      const g = Number.parseInt(raw.slice(2, 4), 16);
+      const b = Number.parseInt(raw.slice(4, 6), 16);
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      return lum < 0.5;
+    }
+
+    function applyThemeMode(isDark) {
+      const mode = isDark ? "dark" : "light";
+      document.documentElement.dataset.theme = mode;
+      document.documentElement.style.colorScheme = mode;
+    }
+
+    function applyState(data) {
+      const s = data.settings || {};
+      currentLang = s.STEPFUN_UI_LANG === "zh-CN" ? "zh-CN" : "en";
+      els.uiLang.value = currentLang;
+      allowedModelsList = splitModelsText(s.STEPFUN_ALLOWED_MODELS || "");
+      els.modelInput.value = "";
+      els.defaultModelInput.value = s.STEPFUN_DEFAULT_MODEL || "";
+      els.defaultEffort.value = Object.hasOwn(s, "STEPFUN_DEFAULT_EFFORT") ? s.STEPFUN_DEFAULT_EFFORT : "auto";
+      const conc = s.STEPFUN_MAX_CONCURRENCY || "2";
+      els.maxConcurrencyRange.value = conc;
+      els.maxConcurrencyNum.value = conc;
+      els.autoAllowWorkspace.checked = s.STEPFUN_AUTO_ALLOW_WORKSPACE !== "false";
+      els.allowedRoots.value = parseRootsText(s.STEPFUN_ALLOWED_ROOTS || "").join("\n");
+      els.defaultTimeoutMs.value = s.STEPFUN_DEFAULT_TIMEOUT_MS || "120000";
+      els.maxTimeoutMs.value = s.STEPFUN_MAX_TIMEOUT_MS || "600000";
+      els.stepBin.value = s.STEPFUN_STEP_BIN || "";
+      els.enableRetry.value = s.STEPFUN_ENABLE_RETRY === "true" ? "true" : "false";
+      els.logLevel.value = s.STEPFUN_LOG_LEVEL || "info";
+      lastSettingsFile = data.settingsFile || "";
+      lastLogFile = data.logFile || "";
+      lastLogBytes = Number(data.logFileBytes) || 0;
+      applyTranslations();
+    }
+
+    async function loadSettings() {
+      try {
+        const data = await apiFetch("/api/settings");
+        applyState(data);
+        if (data.configError) {
+          showBanner("err", `${t("configErrorPrefix")} (${data.configError.code}): ${data.configError.message}`);
+        }
+      } catch (err) {
+        showBanner("err", `${t("loadFailPrefix")}${err.message}`);
+      }
+    }
+
+    async function checkAuth() {
+      lastAuthState = { kind: "checking", detail: "" };
+      renderAuthBadge();
+      try {
+        const data = await apiFetch("/api/status");
+        if (data.ok) {
+          lastAuthState = { kind: "ready", detail: data.status?.authType || "" };
+        } else if (data.code === "AUTH_REQUIRED") {
+          lastAuthState = { kind: "auth_required", detail: "" };
+        } else {
+          lastAuthState = { kind: "error", detail: data.code || "AUTH_CHECK_FAILED" };
+        }
+      } catch (err) {
+        lastAuthState = { kind: "failed", detail: err.message };
+      }
+      renderAuthBadge();
+    }
+
+    els.uiLang.addEventListener("change", () => {
+      currentLang = els.uiLang.value === "zh-CN" ? "zh-CN" : "en";
+      applyTranslations();
+      void apiFetch("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ STEPFUN_UI_LANG: currentLang })
+      }).catch(() => {});
+    });
+
+    els.maxConcurrencyRange.addEventListener("input", () => {
+      els.maxConcurrencyNum.value = els.maxConcurrencyRange.value;
+    });
+    els.maxConcurrencyNum.addEventListener("input", () => {
+      els.maxConcurrencyRange.value = els.maxConcurrencyNum.value;
+    });
+
+    els.btnAddModel.addEventListener("click", () => addModelsFromInput({ persist: true }));
+    els.modelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addModelsFromInput({ persist: true });
+      }
+    });
+    els.defaultModelSelect.addEventListener("change", () => {
+      const prevList = [...allowedModelsList];
+      const nextDefault = els.defaultModelSelect.value;
+      renderModelChips(nextDefault);
+      void persistModelSelection(prevList, nextDefault);
+    });
+    els.btnRefresh.addEventListener("click", () => { clearBanner(); void loadSettings(); });
+    els.btnCheckAuth.addEventListener("click", () => void checkAuth());
+
+    els.btnAddWorkspace.addEventListener("click", () => {
+      if (activeWorkspacePaths.length === 0) return;
+      const existing = parseRootsText(els.allowedRoots.value);
+      const set = new Set(existing);
+      for (const p of activeWorkspacePaths) set.add(p);
+      els.allowedRoots.value = Array.from(set).join("\n");
+    });
+
+    els.btnClearLogs.addEventListener("click", async () => {
+      clearBanner();
+      try {
+        const cleared = await apiFetch("/api/logs/clear", { method: "POST", body: "{}" });
+        lastLogFile = cleared.logFile || lastLogFile;
+        lastLogBytes = Number(cleared.logFileBytes) || 0;
+        applyTranslations();
+        showBanner("ok", t("logsClearedMsg"));
+      } catch (err) {
+        showBanner("err", `${t("clearLogsFailPrefix")}${err.message}`);
+      }
+    });
+
+    els.form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearBanner();
+      addModelsFromInput();
+      syncDefaultModelWithAllowed();
+      els.btnSave.disabled = true;
+      try {
+        const payload = {
+          STEPFUN_ALLOWED_MODELS: allowedModelsList.join(","),
+          STEPFUN_DEFAULT_MODEL: getDefaultModelValue(),
+          STEPFUN_DEFAULT_EFFORT: els.defaultEffort.value,
+          STEPFUN_MAX_CONCURRENCY: String(els.maxConcurrencyNum.value || "2").trim(),
+          STEPFUN_AUTO_ALLOW_WORKSPACE: els.autoAllowWorkspace.checked ? "true" : "false",
+          STEPFUN_ALLOWED_ROOTS: parseRootsText(els.allowedRoots.value).join(","),
+          STEPFUN_DEFAULT_TIMEOUT_MS: String(els.defaultTimeoutMs.value || "120000").trim(),
+          STEPFUN_MAX_TIMEOUT_MS: String(els.maxTimeoutMs.value || "600000").trim(),
+          STEPFUN_STEP_BIN: els.stepBin.value.trim(),
+          STEPFUN_ENABLE_RETRY: els.enableRetry.value,
+          STEPFUN_LOG_LEVEL: els.logLevel.value,
+          STEPFUN_UI_LANG: currentLang
+        };
+        const saved = await apiFetch("/api/settings", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        applyState(saved);
+        showBanner("ok", t("savedMsg"));
+      } catch (err) {
+        showBanner("err", `${t("saveFailPrefix")}${err.message}`);
+      } finally {
+        els.btnSave.disabled = false;
+      }
+    });
+
+    els.btnReset.addEventListener("click", async () => {
+      clearBanner();
+      try {
+        const reset = await apiFetch("/api/reset", { method: "POST", body: "{}" });
+        applyState(reset);
+        showBanner("ok", t("resetMsg"));
+      } catch (err) {
+        showBanner("err", `${t("resetFailPrefix")}${err.message}`);
+      }
+    });
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "theme-change" && msg.payload?.cssVariables) {
+        const vars = msg.payload.cssVariables;
+        for (const [k, v] of Object.entries(vars)) {
+          document.documentElement.style.setProperty(k, v);
+        }
+        const bgCandidate = vars["--vscode-editor-background"] || vars["--vscode-sideBar-background"] || vars["--color-background-primary"];
+        const detectedDark = detectDarkFromCssValue(bgCandidate);
+        if (detectedDark !== null) applyThemeMode(detectedDark);
+      } else if (msg.type === "workspace-change") {
+        const uris = Array.isArray(msg.payload?.workspaceUris) ? msg.payload.workspaceUris : [];
+        activeWorkspacePaths = uris.map(fileUriToLocalPath).filter(Boolean);
+        els.btnAddWorkspace.disabled = activeWorkspacePaths.length === 0;
+      }
+    });
+
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      applyThemeMode(false);
+    } else {
+      applyThemeMode(true);
+    }
+
+    applyTranslations();
+    void loadSettings();
+    void checkAuth();
+  </script>
+</body>
+</html>

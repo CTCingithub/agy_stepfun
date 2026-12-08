@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import test from "node:test";
+import { DEFAULT_PROTOCOL_VERSION, PROTOCOL_VERSIONS, TOOLS } from "../src/contract.mjs";
+import { createMcp, MAX_INPUT_FRAME_BYTES } from "../src/server.mjs";
+import { StepFunService } from "../src/service.mjs";
+import { candidateRoot, fakeStep, makeTempDir, serverPath } from "../test-utils/helpers.mjs";
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function rpc(id, method, params = {}) {
+  return { jsonrpc: "2.0", id, method, params };
+}
+
+async function createInProcessHarness(t, { env = {}, options = {} } = {}) {
+  const root = await makeTempDir(t, "inproc-");
+  const record = path.join(root, "calls.jsonl");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const messages = [];
+  let buffered = "";
+  stdout.on("data", (chunk) => {
+    buffered += chunk.toString("utf8");
+    let newline;
+    while ((newline = buffered.indexOf("\n")) !== -1) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      if (line) messages.push(JSON.parse(line));
+    }
+  });
+  stderr.resume();
+
+  const server = createMcp({
+    stdin,
+    stdout,
+    stderr,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      STEPFUN_STEP_BIN: fakeStep,
+      STEPFUN_ALLOWED_ROOTS: root,
+      STEPFUN_LOG_LEVEL: "silent",
+      FAKE_RECORD: record,
+      ...env
+    },
+    endStdout: false,
+    ...options
+  });
+
+  const send = (message) => stdin.write(`${JSON.stringify(message)}\n`);
+  const sendRaw = (line) => stdin.write(line);
+  const notify = (method, params = {}) => send({ jsonrpc: "2.0", method, params });
+  const waitFor = async (predicate, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const found = messages.find(predicate);
+      if (found) return found;
+      await delay(5);
+    }
+    throw new Error("Timed out waiting for an MCP message.");
+  };
+  const request = async (method, params = {}, id = String(messages.length + 1)) => {
+    send({ jsonrpc: "2.0", id, method, params });
+    return waitFor((message) => Object.hasOwn(message, "id") && String(message.id) === String(id));
+  };
+  const call = async (name, args = {}, id) => {
+    const response = await request("tools/call", { name, arguments: args }, id);
+    return response.result.structuredContent;
+  };
+  const records = async () => {
+    try {
+      const text = await readFile(record, "utf8");
+      return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    }
+  };
+
+  t.after(async () => {
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+    stderr.destroy();
+  });
+
+  return { root, record, stdin, stdout, stderr, server, messages, send, sendRaw, notify, request, call, waitFor, records };
+}
+
+test("request ids are limited to 64 characters and numeric ids are supported", async (t) => {
+  const h = await createInProcessHarness(t);
+  const id64 = "a".repeat(64);
+  const accepted = await h.request("ping", {}, id64);
+  assert.equal(accepted.id, id64);
+  h.send(rpc("b".repeat(65), "ping"));
+  const rejected = await h.waitFor((message) => message.id === null && message.error?.code === -32600);
+  assert.equal(rejected.error.code, -32600);
+  const numeric = await h.request("ping", {}, 42);
+  assert.equal(numeric.id, 42);
+  assert.deepEqual((await h.request("tools/list", {}, "tools")).result.tools, TOOLS);
+  assert.equal((await h.request("initialize", {}, "init")).result.protocolVersion, DEFAULT_PROTOCOL_VERSION);
+  assert.ok(PROTOCOL_VERSIONS.includes(DEFAULT_PROTOCOL_VERSION));
+});
+
+test("input frames over 1 MiB are rejected without losing framing", async (t) => {
+  const h = await createInProcessHarness(t);
+  h.sendRaw(`${"x".repeat(MAX_INPUT_FRAME_BYTES + 1)}\n`);
+  const oversized = await h.waitFor((message) => message.error?.code === -32700);
+  assert.equal(oversized.id, null);
+  const ping = await h.request("ping", {}, "after-large-frame");
+  assert.deepEqual(ping.result, {});
+
+  const base = JSON.stringify(rpc("exact", "ping"));
+  const exact = base + " ".repeat(MAX_INPUT_FRAME_BYTES - Buffer.byteLength(base));
+  h.sendRaw(`${exact}\n`);
+  const exactResponse = await h.waitFor((message) => message.id === "exact");
+  assert.deepEqual(exactResponse.result, {});
+});
+
+test("duplicate active ids reject the new request and preserve the original", async (t) => {
+  const h = await createInProcessHarness(t, { env: { FAKE_MODE: "cancel" } });
+  h.send(rpc("duplicate", "tools/call", {
+    name: "stepfun_delegate",
+    arguments: { prompt: "wait", cwd: h.root, timeoutMs: 5000 }
+  }));
+  const deadline = Date.now() + 3000;
+  while ((await h.records()).length === 0 && Date.now() < deadline) await delay(5);
+  assert.equal((await h.records()).length, 1);
+
+  h.send(rpc("duplicate", "tools/call", {
+    name: "stepfun_delegate",
+    arguments: { prompt: "replacement", cwd: h.root, timeoutMs: 5000 }
+  }));
+  const rejected = await h.waitFor((message) => message.id === "duplicate" && message.error);
+  assert.equal(rejected.error.code, -32600);
+  assert.equal(h.server.activeCount, 1);
+
+  h.notify("notifications/cancelled", { requestId: "duplicate" });
+  const original = await h.waitFor((message) => message.id === "duplicate" && message.result);
+  assert.equal(original.result.structuredContent.error.code, "CANCELLED");
+  assert.equal((await h.records()).length, 1);
+});
+
+test("at most 20 delegate calls may be active simultaneously while stepfun_status still bypasses", async (t) => {
+  const h = await createInProcessHarness(t, { env: { FAKE_MODE: "cancel" } });
+  for (let index = 0; index < 21; index += 1) {
+    h.send(rpc(`active-${index}`, "tools/call", {
+      name: "stepfun_delegate",
+      arguments: { prompt: "wait", cwd: h.root, timeoutMs: 5000 }
+    }));
+  }
+  const rejected = await h.waitFor((message) => message.id === "active-20" && message.error);
+  assert.equal(rejected.error.code, -32600);
+  assert.equal(h.server.activeCount, 20);
+
+  const statusRes = await h.call("stepfun_status", {}, "status-while-full");
+  assert.equal(statusRes.status, "ok");
+
+  for (let index = 0; index < 20; index += 1) {
+    h.notify("notifications/cancelled", { requestId: `active-${index}` });
+  }
+  const deadline = Date.now() + 5000;
+  while (h.server.activeCount !== 0 && Date.now() < deadline) await delay(5);
+  assert.equal(h.server.activeCount, 0);
+});
+
+test("stdout backpressure pauses and resumes stdin", async (t) => {
+  const stdin = new PassThrough();
+  const callbacks = [];
+  const received = [];
+  const stdout = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      received.push(chunk.toString("utf8"));
+      callbacks.push(callback);
+    }
+  });
+  const server = createMcp({
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    env: { STEPFUN_LOG_LEVEL: "silent" },
+    endStdout: false,
+    outputHighWaterBytes: 1
+  });
+  t.after(async () => {
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+  });
+
+  stdin.write(`${JSON.stringify(rpc("blocked-1", "ping"))}\n`);
+  const deadline = Date.now() + 2000;
+  while (!server.inputPaused && Date.now() < deadline) await delay(5);
+  assert.equal(server.inputPaused, true);
+  stdin.write(`${JSON.stringify(rpc("blocked-2", "ping"))}\n`);
+  await delay(20);
+  assert.equal(received.length, 1);
+
+  callbacks.shift()();
+  const secondDeadline = Date.now() + 2000;
+  while (callbacks.length === 0 && Date.now() < secondDeadline) await delay(5);
+  assert.equal(received.length, 2);
+  callbacks.shift()();
+  await delay(20);
+  assert.equal(server.inputPaused, false);
+});
+
+test("SIGTERM shuts down the stdio server cleanly after cancelling child", async (t) => {
+  const root = await makeTempDir(t, "sigterm-");
+  const record = path.join(root, "calls.jsonl");
+  const cleanup = path.join(root, "cleanup.jsonl");
+  const child = spawn(process.execPath, [serverPath], {
+    cwd: candidateRoot,
+    env: {
+      ...process.env,
+      STEPFUN_STEP_BIN: fakeStep,
+      STEPFUN_ALLOWED_ROOTS: root,
+      STEPFUN_LOG_LEVEL: "silent",
+      FAKE_MODE: "cancel",
+      FAKE_RECORD: record,
+      FAKE_CLEANUP_RECORD: cleanup
+    },
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+  const stdout = [];
+  child.stdout.on("data", (chunk) => stdout.push(chunk.toString("utf8")));
+  const exit = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exit;
+  });
+
+  child.stdin.write(`${JSON.stringify(rpc("term", "tools/call", {
+    name: "stepfun_delegate",
+    arguments: { prompt: "wait", cwd: root, timeoutMs: 5000 }
+  }))}\n`);
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    try {
+      if ((await readFile(record, "utf8")).trim()) break;
+    } catch {
+      // Wait for fake CLI start.
+    }
+    await delay(10);
+  }
+  child.kill("SIGTERM");
+  assert.deepEqual(await exit, { code: 0, signal: null });
+  assert.equal(stdout.join(""), "");
+  assert.ok((await readFile(cleanup, "utf8")).includes('"mode":"cancel"'));
+});
+
+test("unexpected service failures become generic INTERNAL_ERROR results", async (t) => {
+  const h = await createInProcessHarness(t, {
+    options: {
+      service: Object.assign(Object.create(StepFunService.prototype), {
+        async execute() {
+          throw new Error("secret internal detail");
+        }
+      })
+    }
+  });
+  const result = await h.call("stepfun_status", {}, "internal");
+  assert.equal(result.error.code, "INTERNAL_ERROR");
+  assert.doesNotMatch(result.error.message, /secret internal detail/u);
+});

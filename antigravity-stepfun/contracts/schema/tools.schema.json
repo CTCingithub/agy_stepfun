@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antigravity-stepfun.local/contracts/tools.schema.json",
+  "title": "Ordered StepFun MCP tool definitions",
+  "type": "array",
+  "prefixItems": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description", "inputSchema"],
+      "properties": {
+        "name": { "const": "stepfun_delegate" },
+        "description": { "const": "Run a coding task with the StepFun CLI under an explicit tool and approval policy." },
+        "inputSchema": { "type": "object" }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description", "inputSchema"],
+      "properties": {
+        "name": { "const": "stepfun_status" },
+        "description": { "const": "Check StepFun authentication status without refreshing or exposing credentials." },
+        "inputSchema": { "type": "object" }
+      }
+    }
+  ],
+  "items": false,
+  "minItems": 2,
+  "maxItems": 2
+}

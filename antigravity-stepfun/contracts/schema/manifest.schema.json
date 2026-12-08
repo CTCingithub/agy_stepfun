@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://antigravity-stepfun.local/contracts/manifest.schema.json",
+  "title": "Antigravity StepFun public contract manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "contractVersion", "protocolVersions", "defaultProtocolVersion", "errorCodes", "toolNames"],
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "contractVersion": { "const": "1.3.0" },
+    "protocolVersions": {
+      "type": "array",
+      "prefixItems": [
+        { "const": "2024-11-05" },
+        { "const": "2025-03-26" },
+        { "const": "2025-06-18" }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "defaultProtocolVersion": { "const": "2025-06-18" },
+    "errorCodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/errorCode" },
+      "uniqueItems": true,
+      "minItems": 13,
+      "maxItems": 13
+    },
+    "toolNames": {
+      "type": "array",
+      "prefixItems": [
+        { "const": "stepfun_delegate" },
+        { "const": "stepfun_status" }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    }
+  },
+  "$defs": {
+    "errorCode": {
+      "enum": [
+        "INVALID_ARGUMENT",
+        "CONFIG_ERROR",
+        "PATH_NOT_ALLOWED",
+        "CLI_NOT_FOUND",
+        "CLI_START_FAILED",
+        "CLI_EXIT_NONZERO",
+        "TIMEOUT",
+        "CANCELLED",
+        "OUTPUT_LIMIT_EXCEEDED",
+        "PROTOCOL_PARSE_ERROR",
+        "AUTH_REQUIRED",
+        "AUTH_CHECK_FAILED",
+        "INTERNAL_ERROR"
+      ]
+    }
+  }
+}

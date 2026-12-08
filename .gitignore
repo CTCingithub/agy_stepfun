@@ -1,0 +1,10 @@
+.topo/
+antigravity-stepfun/dist/
+antigravity-stepfun/.schema-cache/
+antigravity-stepfun/.release-*/
+**/node_modules/
+**/.tmp/
+.env
+.env.*
+stepfun.env
+!*.env.example
