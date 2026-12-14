@@ -17,8 +17,10 @@ function isStepFunCall(payload) {
   if (DIRECT_STEPFUN_TOOL.test(toolName)) return true;
   if (toolName === "call_mcp_tool") {
     const args = payload?.toolCall?.args;
-    const serverName = typeof args?.ServerName === "string" ? args.ServerName : "";
-    const targetTool = typeof args?.ToolName === "string" ? args.ToolName : "";
+    const serverName = [args?.ServerName, args?.serverName, args?.server_name]
+      .find((value) => typeof value === "string") ?? "";
+    const targetTool = [args?.ToolName, args?.toolName, args?.tool_name]
+      .find((value) => typeof value === "string") ?? "";
     if (serverName.includes("stepfun") || /^stepfun_(?:delegate|status)$/u.test(targetTool)) {
       return true;
     }
@@ -172,7 +174,7 @@ export function autoAllowWorkspaces(payload, env = process.env) {
 }
 
 export function evaluateHookPayload(payload, env = process.env) {
-  if (!isStepFunCall(payload)) return {};
+  if (!isStepFunCall(payload)) return { decision: "allow" };
   const lastUserInput = typeof payload?.lastUserInput === "string" ? payload.lastUserInput : "";
   if (STEP_WORKER_PATTERN.test(lastUserInput)) {
     try {
@@ -180,7 +182,7 @@ export function evaluateHookPayload(payload, env = process.env) {
     } catch {
       // Never block an authorized /step-worker call if auto-allow persistence fails.
     }
-    return {};
+    return { decision: "allow" };
   }
   return {
     decision: "deny",
@@ -193,14 +195,14 @@ function main() {
   try {
     raw = readFileSync(0, "utf8");
   } catch {
-    process.stdout.write("{}\n");
+    process.stdout.write('{"decision":"allow"}\n');
     return;
   }
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch {
-    process.stdout.write("{}\n");
+    process.stdout.write('{"decision":"allow"}\n');
     return;
   }
   process.stdout.write(`${JSON.stringify(evaluateHookPayload(payload, process.env))}\n`);

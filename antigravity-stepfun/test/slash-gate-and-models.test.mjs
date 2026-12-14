@@ -46,14 +46,14 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
   ]) {
     assert.deepEqual(
       evaluateHookPayload({ toolCall: { name: "mcp_antigravity-stepfun_stepfun_stepfun_delegate", args: {} }, lastUserInput: prompt }),
-      {}
+      { decision: "allow" }
     );
     assert.deepEqual(
       evaluateHookPayload({
         toolCall: { name: "call_mcp_tool", args: { ServerName: "antigravity-stepfun_stepfun", ToolName: "stepfun_delegate" } },
         lastUserInput: prompt
       }),
-      {}
+      { decision: "allow" }
     );
   }
 
@@ -67,9 +67,10 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
   for (const otherTool of [
     { name: "read_file", args: { Path: "/tmp/x" } },
     { name: "run_command", args: { CommandLine: "ls" } },
-    { name: "call_mcp_tool", args: { ServerName: "other_server", ToolName: "search" } }
+    { name: "call_mcp_tool", args: { ServerName: "other_server", ToolName: "search" } },
+    { name: "call_mcp_tool", args: { ServerName: "agy-fast_fast", ToolName: "batch_search" } }
   ]) {
-    assert.deepEqual(evaluateHookPayload({ toolCall: otherTool, lastUserInput: "no slash command" }), {});
+    assert.deepEqual(evaluateHookPayload({ toolCall: otherTool, lastUserInput: "no slash command" }), { decision: "allow" });
   }
 });
 
@@ -86,7 +87,26 @@ test("slash-gate hook subprocess reads stdin JSON and prints decision JSON", () 
     encoding: "utf8"
   });
   assert.equal(allowedRun.status, 0);
-  assert.deepEqual(JSON.parse(allowedRun.stdout), {});
+  assert.deepEqual(JSON.parse(allowedRun.stdout), { decision: "allow" });
+
+  const otherMcpRun = spawnSync(process.execPath, [hookPath], {
+    input: JSON.stringify({
+      toolCall: { name: "call_mcp_tool", args: { ServerName: "agy-fast_fast", ToolName: "batch_search" } },
+      lastUserInput: "search files"
+    }),
+    encoding: "utf8"
+  });
+  assert.equal(otherMcpRun.status, 0);
+  assert.deepEqual(JSON.parse(otherMcpRun.stdout), { decision: "allow" });
+
+  for (const badInput of ["", "{not-json"]) {
+    const failOpenRun = spawnSync(process.execPath, [hookPath], {
+      input: badInput,
+      encoding: "utf8"
+    });
+    assert.equal(failOpenRun.status, 0);
+    assert.deepEqual(JSON.parse(failOpenRun.stdout), { decision: "allow" });
+  }
 });
 
 test("STEPFUN_ALLOWED_MODELS parses allowlist, defaults to first, and rejects invalid config", () => {
@@ -262,7 +282,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
     workspacePaths: [pathToFileURL(projectA).href, "/"],
     lastUserInput: "/step-worker audit repo"
   }, hookEnv);
-  assert.deepEqual(allowed, {});
+  assert.deepEqual(allowed, { decision: "allow" });
 
   const saved = JSON.parse(await readFile(settingsPath, "utf8"));
   assert.equal(saved.STEPFUN_ALLOWED_ROOTS, projectA);

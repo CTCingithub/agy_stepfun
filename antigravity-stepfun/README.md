@@ -143,4 +143,4 @@ npm run bench
 npm run package:release
 ```
 
-`npm run package:release` generates `dist/` archives (`v0.1.0`), `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` (`"private": true`; **no `npm publish` has been executed**). Automated suites + Linux Desktop **Step Worker Settings** UI / `/step-worker` gate + local `step` CLI `read-only` & temp-repo `workspace-write` smoke runs are verified; Windows descendant-process cleanup, isolated `full` profile, macOS/Windows Desktop UI, and real-account billing/savings remain unverified.
+`npm run package:release` generates `dist/` archives (`v0.1.1`), `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` (`"private": true`; **no `npm publish` has been executed**). Automated suites + Linux Desktop **Step Worker Settings** UI / `/step-worker` gate + local `step` CLI `read-only` & temp-repo `workspace-write` smoke runs are verified; Windows descendant-process cleanup, isolated `full` profile, macOS/Windows Desktop UI, and real-account billing/savings remain unverified.

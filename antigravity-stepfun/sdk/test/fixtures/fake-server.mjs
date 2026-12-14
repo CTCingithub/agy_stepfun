@@ -178,7 +178,7 @@ function handleRequest(message) {
         result: {
           protocolVersion: process.env.FAKE_PROTOCOL_VERSION ?? "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "antigravity-stepfun", version: "0.1.0" }
+          serverInfo: { name: "antigravity-stepfun", version: "0.1.1" }
         }
       });
     }

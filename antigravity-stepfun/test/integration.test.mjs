@@ -30,7 +30,7 @@ test("MCP initialize, initialized notification, ping and tools/list use protocol
   const server = startServer(t);
   const initialized = await server.request("initialize", { protocolVersion: "2024-11-05" });
   assert.equal(initialized.serverInfo.name, "antigravity-stepfun");
-  assert.equal(initialized.serverInfo.version, "0.1.0");
+  assert.equal(initialized.serverInfo.version, "0.1.1");
   assert.equal(initialized.protocolVersion, "2024-11-05");
   assert.deepEqual(initialized.capabilities, { tools: { listChanged: false } });
   server.notify("notifications/initialized", {});

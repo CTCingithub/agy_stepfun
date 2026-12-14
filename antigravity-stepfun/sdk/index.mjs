@@ -25,7 +25,7 @@ const PACKAGE_ROOT = dirname(dirname(DEFAULT_SERVER_ENTRY));
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 const FORCE_KILL_GRACE_MS = 1_000;
-const CLIENT_INFO = Object.freeze({ name: "antigravity-stepfun-sdk", version: "0.1.0" });
+const CLIENT_INFO = Object.freeze({ name: "antigravity-stepfun-sdk", version: "0.1.1" });
 
 export class McpClientError extends Error {
   constructor(code, message, { cause, requestId, details } = {}) {

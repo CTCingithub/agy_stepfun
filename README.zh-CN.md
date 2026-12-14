@@ -29,12 +29,12 @@
 - **Node.js 24+**
 - 本机已安装 **Step Code CLI (`step`)** 并完成登录（`step login`，可通过 `step auth check --provider step --json --no-refresh` 检查）
 
-### 方式一：从 GitHub Release（`v0.1.0`）安装
+### 方式一：从 GitHub Release（`v0.1.1`）安装
 
-前往 [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0) 下载 `antigravity-stepfun-0.1.0.tgz`，解压后执行跨平台安装脚本：
+前往 [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1) 下载 `antigravity-stepfun-0.1.1.tgz`，解压后执行跨平台安装脚本：
 
 ```bash
-tar -xzf antigravity-stepfun-0.1.0.tgz
+tar -xzf antigravity-stepfun-0.1.1.tgz
 node package/scripts/manage-plugin.mjs install --pin-node
 # 可选：安装时预置允许模型与工作区根目录
 # node package/scripts/manage-plugin.mjs install --models "step-5" --roots "/path/to/workspace" --pin-node
@@ -96,7 +96,7 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs stat
 
 ## 验证与发布状态
 
-- **已发布版本**：[`v0.1.0` (GitHub Releases)](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0)（`antigravity-stepfun/package.json` 声明了 `"private": true`，未发布到 npm）。
+- **已发布版本**：[`v0.1.1` (GitHub Releases)](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1)（`antigravity-stepfun/package.json` 声明了 `"private": true`，未发布到 npm）。
 - **已验证范围**：
   - 完整的自动化检查与测试：`npm run check`、`npm test`、`npm run test:integration`、`npm run bench` 与 `npm run package:release`（基于 fake CLI 与本地测试框架）。
   - Linux 环境下 Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁流程。

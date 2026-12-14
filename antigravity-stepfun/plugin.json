@@ -1,7 +1,7 @@
 {
   "name": "antigravity-stepfun",
   "displayName": "Step Worker",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Delegate coding tasks via /step-worker with user-configured Step CLI models, Gemini-controlled effort, and bounded concurrency.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -29,7 +29,7 @@ export const PROTOCOL = deepFreeze({
   framing: "newline-delimited-json",
   protocolVersions: PROTOCOL_VERSIONS,
   defaultProtocolVersion: DEFAULT_PROTOCOL_VERSION,
-  serverInfo: { name: "antigravity-stepfun", version: "0.1.0" },
+  serverInfo: { name: "antigravity-stepfun", version: "0.1.1" },
   capabilities: { tools: { listChanged: false } }
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-stepfun-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Zero-dependency Node.js ESM client for the antigravity-stepfun MCP server.",

@@ -171,7 +171,7 @@ export async function initialized(t, envOverrides = {}) {
   const f = setup(t, envOverrides);
   const init = await f.client.initialize();
   assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
-  assert.deepEqual(init.result.serverInfo, { name: "antigravity-stepfun", version: "0.1.0" });
+  assert.deepEqual(init.result.serverInfo, { name: "antigravity-stepfun", version: "0.1.1" });
   return f;
 }
 

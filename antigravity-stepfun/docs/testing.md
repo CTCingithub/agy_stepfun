@@ -94,13 +94,13 @@ printf '%s\n' '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"antigra
 printf '%s\n' '{"toolCall":{"name":"stepfun_delegate","args":{}},"lastUserInput":"/step-worker2 检查代码"}' \
   | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
 
-# 5) 显式带 /step-worker（直连与懒加载，支持中文标点）-> 必须返回 {}
+# 5) 显式带 /step-worker（直连与懒加载，支持中文标点）-> 必须返回 {"decision":"allow"}
 printf '%s\n' '{"toolCall":{"name":"stepfun_delegate","args":{}},"lastUserInput":"/step-worker：用 low effort 审查代码"}' \
   | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
 printf '%s\n' '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"antigravity-stepfun_stepfun","ToolName":"stepfun_status"}},"lastUserInput":"请运行 /step-worker 检查状态"}' \
   | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
 
-# 6) 无关工具不带 /step-worker -> 必须返回 {}（不干扰其他工具）
+# 6) 无关工具不带 /step-worker -> 必须返回 {"decision":"allow"}（不干扰其他工具）
 printf '%s\n' '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"lastUserInput":"读取文件"}' \
   | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
 ```
@@ -116,7 +116,7 @@ node "$plugin\scripts\manage-plugin.mjs" status
 # 预期输出 {"decision":"deny","reason":"StepFun tools require an explicit /step-worker slash command."}
 '{"toolCall":{"name":"stepfun_delegate","args":{}},"lastUserInput":"check code"}' | node "$plugin\hooks\slash-gate.mjs"
 
-# 预期输出 {}
+# 预期输出 {"decision":"allow"}
 '{"toolCall":{"name":"stepfun_delegate","args":{}},"lastUserInput":"/step-worker check code"}' | node "$plugin\hooks\slash-gate.mjs"
 ```
 

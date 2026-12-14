@@ -29,12 +29,12 @@ English | [简体中文](README.zh-CN.md)
 - **Node.js 24+**
 - **Step Code CLI (`step`)** installed and authenticated on your machine (`step login`, verified with `step auth check --provider step --json --no-refresh`)
 
-### Option A: Install from GitHub Release (`v0.1.0`)
+### Option A: Install from GitHub Release (`v0.1.1`)
 
-Download `antigravity-stepfun-0.1.0.tgz` from [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0), extract it, and run the cross-platform installer:
+Download `antigravity-stepfun-0.1.1.tgz` from [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1), extract it, and run the cross-platform installer:
 
 ```bash
-tar -xzf antigravity-stepfun-0.1.0.tgz
+tar -xzf antigravity-stepfun-0.1.1.tgz
 node package/scripts/manage-plugin.mjs install --pin-node
 # Optional: pre-seed allowed models and workspace roots at install time
 # node package/scripts/manage-plugin.mjs install --models "step-5" --roots "/path/to/workspace" --pin-node
@@ -96,7 +96,7 @@ Open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu) or via 
 
 ## Verification & Release Status
 
-- **Published release**: [`v0.1.0` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.0) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
+- **Published release**: [`v0.1.1` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
 - **Verified**:
   - Automated `npm run check`, `npm test`, `npm run test:integration`, `npm run bench`, and `npm run package:release` suites (against fake CLI / local harness).
   - Linux Antigravity Desktop **Step Worker Settings** Sidecar UI and `/step-worker` slash-gate workflow.
