@@ -7,8 +7,8 @@ export function upgradeUsageText() {
   node scripts/upgrade.mjs [options]
 
 Upgrades the installed antigravity-stepfun plugin while preserving existing MCP/hook settings.
-When run from an installed plugin directory (e.g. ~/.gemini/config/plugins/antigravity-stepfun),
-it automatically reads .install-meta.json to locate the source directory, or you can pass --source <dir>.
+An installed copy upgrades itself using the source in .install-meta.json or --source <dir>.
+Use --target, --scope, or --workspace to select a different installation.
 
 ${usageText().split("\n").slice(usageText().split("\n").indexOf("Options:")).join("\n")}`;
 }
@@ -33,7 +33,7 @@ if (invokedDirectly) {
     if (parsed.help) {
       process.stdout.write(upgradeUsageText());
     } else {
-      const summary = await runPluginAction("upgrade", parsed.options);
+      const summary = await runPluginAction("upgrade", parsed.options, { useInstallLocation: true });
       process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
     }
   } catch (error) {

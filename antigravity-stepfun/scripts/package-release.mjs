@@ -96,7 +96,7 @@ function verifyArchive(artifact, required, outputDirectory) {
   for (const entry of entries) {
     const parts = entry.split("/");
     if (parts.some((part) => [".topo", ".git", "node_modules", "candidate-a", "candidate-b", "race"].includes(part))
-      || parts.some((part) => part === ".env" || part.startsWith(".env.") || part === "team.key")) {
+      || parts.some((part) => part === ".env" || part.startsWith(".env.") || part === "team.key" || part === ".install-meta.json")) {
       throw new Error(`${artifact} contains forbidden entry ${entry}`);
     }
   }
@@ -108,6 +108,8 @@ for (const [command, args] of [
   [npm, ["run", "check:contracts"]],
   [npm, ["run", "test:contracts"]],
   [npm, ["test"]],
+  // Node expands this glob internally; spawnSync does not use a shell.
+  [process.execPath, ["--test", "sdk/test/**/*.test.mjs"]],
   [npm, ["run", "test:integration"]],
   [npm, ["run", "bench"]],
   [process.execPath, ["--check", "src/server.mjs"]],
@@ -154,13 +156,16 @@ try {
   const archiveVerification = [
     verifyArchive(artifacts[0], [
       "package.json", "plugin.json", "hooks.json", "hooks/slash-gate.mjs", "mcp_config.json", "mcp.json", "README.md",
-      "src/server.mjs", "src/service.mjs", "rules/AGENTS.md", "skills/step-worker/SKILL.md",
-      "assets/logo.svg", "contracts/index.mjs", "sdk/index.mjs",
+      "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs",
+      "rules/AGENTS.md", "skills/step-worker/SKILL.md",
+      "assets/logo.svg", "contracts/index.mjs", "sdk/index.mjs", "sdk/index.d.ts",
       "scripts/manage-plugin.mjs", "scripts/release-files.mjs", "scripts/upgrade.mjs",
-      "sidecars/stepfun_settings/sidecar.json", "sidecars/stepfun_settings/server.mjs", "sidecars/stepfun_settings/ui.html"
+      "sidecars/stepfun_settings/sidecar.json", "sidecars/stepfun_settings/server.mjs",
+      "sidecars/stepfun_settings/settings-lock.mjs", "sidecars/stepfun_settings/ui.html"
     ], nextDist),
     verifyArchive(artifacts[1], [
-      "package.json", "README.md", "src/server.mjs", "src/service.mjs", "contracts/index.mjs", "sdk/index.mjs"
+      "package.json", "README.md", "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs",
+      "contracts/index.mjs", "sdk/index.mjs", "sdk/index.d.ts"
     ], nextDist),
     verifyArchive(artifacts[2], ["package.json", "index.mjs", "index.d.ts", "validator.mjs"], nextDist)
   ];
@@ -180,7 +185,7 @@ try {
     env: { ...process.env, STEPFUN_TEST_PACKAGE_ROOT: extractedPackages[0] }
   });
   if (!entrypoints.ok) throw new Error(`Packaged entrypoints failed:\n${entrypoints.stdout}\n${entrypoints.stderr}`);
-  archiveVerification[0].entrypoints = ["mcp_config.json", "mcp.json", "agy-stepfun-mcp (symlink)"];
+  archiveVerification[0].entrypoints = ["mcp_config.json", "mcp.json", "agy-stepfun-mcp (symlink)", "hooks/slash-gate.mjs"];
 
   const report = {
     ok: true,

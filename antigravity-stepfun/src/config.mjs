@@ -246,6 +246,10 @@ export function resolveSettingsFilePath(env = process.env) {
   if (stateDir && !stateDir.includes("${PLUGIN_DATA}")) {
     return path.join(path.resolve(stateDir), "settings.json");
   }
+  const pluginData = typeof env.PLUGIN_DATA === "string" ? env.PLUGIN_DATA.trim() : "";
+  if (pluginData && !pluginData.includes("${PLUGIN_DATA}")) {
+    return path.join(path.resolve(pluginData), "state", "settings.json");
+  }
   return null;
 }
 
@@ -261,15 +265,30 @@ export function resolveLogFilePath(env = process.env) {
   return null;
 }
 
+function settingsSignature(stats) {
+  return `1:${stats.dev}:${stats.ino}:${stats.ctimeMs}:${stats.mtimeMs}:${stats.size}`;
+}
+
 export function statSettingsSignature(settingsFile) {
   if (!settingsFile) return "0:0:0";
   try {
-    const stats = statSync(settingsFile);
-    return `1:${stats.mtimeMs}:${stats.size}`;
+    return settingsSignature(statSync(settingsFile));
   } catch (error) {
     if (error?.code === "ENOENT") return "0:0:0";
     return "err";
   }
+}
+
+export function validateSettingsObject(parsed) {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw configError("StepFun settings file must be a JSON object.");
+  }
+  for (const key of SETTINGS_KEYS) {
+    if (Object.hasOwn(parsed, key) && typeof parsed[key] !== "string") {
+      throw configError(`${key} must be a string in the settings file.`);
+    }
+  }
+  return parsed;
 }
 
 export function readSettingsOverrides(settingsFile) {
@@ -289,16 +308,12 @@ export function readSettingsOverrides(settingsFile) {
   } catch {
     throw configError("StepFun settings file contains invalid JSON.");
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw configError("StepFun settings file must be a JSON object.");
-  }
+  validateSettingsObject(parsed);
   const values = {};
   for (const key of SETTINGS_KEYS) {
-    if (typeof parsed[key] === "string") {
-      values[key] = parsed[key];
-    }
+    if (Object.hasOwn(parsed, key)) values[key] = parsed[key];
   }
-  return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size, values };
+  return { exists: true, signature: settingsSignature(stats), values };
 }
 
 export function loadEffectiveConfig(env = process.env) {
@@ -310,7 +325,7 @@ export function loadEffectiveConfig(env = process.env) {
     config,
     mergedEnv,
     settingsFile,
-    signature: overrides.exists ? `1:${overrides.mtimeMs}:${overrides.size}` : "0:0:0"
+    signature: overrides.signature ?? "0:0:0"
   };
 }
 

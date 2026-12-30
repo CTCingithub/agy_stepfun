@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { auditReleaseFiles, replaceDirectory } from "../scripts/release-files.mjs";
@@ -28,6 +28,22 @@ test("release audit scans source and configuration text for credentials", async 
       (error) => error.message.includes(message) && error.message.includes(relative),
       relative
     );
+  }
+});
+
+test("release audit rejects links and local runtime state", async (t) => {
+  const root = await makeTempDir(t, "release-local-state-");
+  const bundle = path.join(root, "bundle");
+  await mkdir(bundle);
+  await writeFile(path.join(root, "outside.txt"), "local data");
+  const link = path.join(bundle, "linked.txt");
+  await symlink(path.join(root, "outside.txt"), link, "file");
+  await assert.rejects(auditReleaseFiles(bundle), /linked\.txt/);
+  await rm(link);
+  for (const name of ["settings.local.json", "settings.json.lock", "settings.json.tmp-123-abcd"]) {
+    await writeFile(path.join(bundle, name), "{}");
+    await assert.rejects(auditReleaseFiles(bundle), /Forbidden release entry/);
+    await rm(path.join(bundle, name));
   }
 });
 

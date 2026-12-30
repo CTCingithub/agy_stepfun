@@ -1,7 +1,11 @@
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-const FORBIDDEN_ENTRIES = new Set([".topo", ".git", "node_modules", "candidate-a", "candidate-b", "race", "team.key"]);
+const FORBIDDEN_ENTRIES = new Set([
+  ".topo", ".git", "node_modules", "candidate-a", "candidate-b", "race", "team.key",
+  "settings.local.json", "settings.local.json.lock", "settings.json.lock"
+]);
+const TEMP_STATE_FILE = /\.json\.tmp-[a-z0-9-]+$/iu;
 const CREDENTIAL_PATTERNS = [
   ["private key", /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/u],
   ["API-key literal", /\b(?:sk|rk)-[A-Za-z0-9_-]{12,}\b/u],
@@ -95,14 +99,15 @@ export async function stagePluginTree(sourceRoot, destination, version) {
 export async function auditReleaseFiles(directory, relative = "") {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const next = path.posix.join(relative, entry.name);
-    if (FORBIDDEN_ENTRIES.has(entry.name) || entry.name === ".env" || entry.name.startsWith(".env.")) {
+    if (FORBIDDEN_ENTRIES.has(entry.name) || TEMP_STATE_FILE.test(entry.name)
+      || entry.name === ".env" || entry.name.startsWith(".env.")) {
       throw new Error(`Forbidden release entry: ${next}`);
     }
     if (entry.isDirectory()) {
       await auditReleaseFiles(path.join(directory, entry.name), next);
       continue;
     }
-    if (!entry.isFile()) continue;
+    if (!entry.isFile()) throw new Error(`Unsupported release entry: ${next}`);
 
     const content = await readFile(path.join(directory, entry.name));
     if (content.includes(0)) continue;

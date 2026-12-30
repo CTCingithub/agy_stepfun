@@ -1,37 +1,39 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmod, cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TOOLS } from "../contracts/index.mjs";
+import { withSettingsLock } from "../sidecars/stepfun_settings/settings-lock.mjs";
 import { autoAllowWorkspaces, evaluateHookPayload } from "../hooks/slash-gate.mjs";
 import { delegateArgv } from "../src/argv.mjs";
-import { loadConfig } from "../src/config.mjs";
+import { loadConfig, resolveSettingsFilePath } from "../src/config.mjs";
 import { validateToolArguments } from "../src/validation.mjs";
 import { candidateRoot, makeTempDir, startServer, toolResult } from "../test-utils/helpers.mjs";
 
 const hookPath = fileURLToPath(new URL("../hooks/slash-gate.mjs", import.meta.url));
 
-test("slash-gate hook denies StepFun calls without /step-worker and allows when present", () => {
+test("slash-gate hook denies StepFun calls without /step-worker and allows when present", async () => {
   const stepfunToolNames = [
     "mcp_antigravity-stepfun_stepfun_stepfun_delegate",
     "stepfun_delegate",
     "stepfun_status"
   ];
   for (const name of stepfunToolNames) {
-    const denied = evaluateHookPayload({ toolCall: { name, args: {} }, lastUserInput: "please refactor src/" });
+    const denied = await evaluateHookPayload({ toolCall: { name, args: {} }, lastUserInput: "please refactor src/" });
     assert.equal(denied.decision, "deny");
     assert.match(denied.reason, /\/step-worker/);
   }
 
-  const lazyDenied = evaluateHookPayload({
+  const lazyDenied = await evaluateHookPayload({
     toolCall: { name: "call_mcp_tool", args: { ServerName: "antigravity-stepfun_stepfun", ToolName: "stepfun_delegate" } },
     lastUserInput: "run stepfun"
   });
   assert.equal(lazyDenied.decision, "deny");
 
-  const lazyByToolDenied = evaluateHookPayload({
+  const lazyByToolDenied = await evaluateHookPayload({
     toolCall: { name: "call_mcp_tool", args: { ServerName: "custom", ToolName: "stepfun_status" } },
     lastUserInput: "check status"
   });
@@ -45,11 +47,11 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
     "/step-worker、重构；继续"
   ]) {
     assert.deepEqual(
-      evaluateHookPayload({ toolCall: { name: "mcp_antigravity-stepfun_stepfun_stepfun_delegate", args: {} }, lastUserInput: prompt }),
+      await evaluateHookPayload({ toolCall: { name: "mcp_antigravity-stepfun_stepfun_stepfun_delegate", args: {} }, lastUserInput: prompt }),
       { decision: "allow" }
     );
     assert.deepEqual(
-      evaluateHookPayload({
+      await evaluateHookPayload({
         toolCall: { name: "call_mcp_tool", args: { ServerName: "antigravity-stepfun_stepfun", ToolName: "stepfun_delegate" } },
         lastUserInput: prompt
       }),
@@ -59,7 +61,7 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
 
   for (const falsePositive of ["/step-worker2 do this", "foo/step-worker bar", "/step-workers"]) {
     assert.equal(
-      evaluateHookPayload({ toolCall: { name: "stepfun_delegate", args: {} }, lastUserInput: falsePositive }).decision,
+      (await evaluateHookPayload({ toolCall: { name: "stepfun_delegate", args: {} }, lastUserInput: falsePositive })).decision,
       "deny"
     );
   }
@@ -70,7 +72,7 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
     { name: "call_mcp_tool", args: { ServerName: "other_server", ToolName: "search" } },
     { name: "call_mcp_tool", args: { ServerName: "agy-fast_fast", ToolName: "batch_search" } }
   ]) {
-    assert.deepEqual(evaluateHookPayload({ toolCall: otherTool, lastUserInput: "no slash command" }), { decision: "allow" });
+    assert.deepEqual(await evaluateHookPayload({ toolCall: otherTool, lastUserInput: "no slash command" }), { decision: "allow" });
   }
 });
 
@@ -268,7 +270,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
   const settingsPath = path.join(pluginData, "state", "settings.json");
 
   // Denied call without /step-worker must not touch settings.json.
-  const denied = evaluateHookPayload({
+  const denied = await evaluateHookPayload({
     toolCall: { name: "stepfun_delegate", args: { cwd: ignoredToolArg } },
     workspacePaths: [projectA],
     lastUserInput: "run without slash"
@@ -277,7 +279,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
   await assert.rejects(readFile(settingsPath, "utf8"));
 
   // Authorized /step-worker call adds trusted workspacePaths (supports file:// URI), never args.cwd or /.
-  const allowed = evaluateHookPayload({
+  const allowed = await evaluateHookPayload({
     toolCall: { name: "stepfun_delegate", args: { cwd: ignoredToolArg } },
     workspacePaths: [pathToFileURL(projectA).href, "/"],
     lastUserInput: "/step-worker audit repo"
@@ -290,7 +292,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
   assert.equal(mirroredMcp.mcpServers.stepfun.env.STEPFUN_ALLOWED_ROOTS, projectA);
 
   // Subdirectory of already-allowed projectA is not duplicated.
-  const subRes = autoAllowWorkspaces({ workspacePaths: [projectASub] }, hookEnv);
+  const subRes = await autoAllowWorkspaces({ workspacePaths: [projectASub] }, hookEnv);
   assert.equal(subRes.updated, false);
 
   // Opt-out via STEPFUN_AUTO_ALLOW_WORKSPACE="false" skips adding projectB.
@@ -298,8 +300,96 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
     ...saved,
     STEPFUN_AUTO_ALLOW_WORKSPACE: "false"
   }, null, 2)}\n`);
-  const optOutRes = autoAllowWorkspaces({ workspacePaths: [projectB] }, hookEnv);
+  const optOutRes = await autoAllowWorkspaces({ workspacePaths: [projectB] }, hookEnv);
   assert.equal(optOutRes.updated, false);
   const afterOptOut = JSON.parse(await readFile(settingsPath, "utf8"));
   assert.equal(afterOptOut.STEPFUN_ALLOWED_ROOTS, projectA);
+});
+
+test("auto-allow writes preserve restrictive POSIX file modes", { skip: process.platform === "win32" }, async (t) => {
+  const work = await makeTempDir(t, "auto-allow-modes-");
+  const pluginDir = path.join(work, "plugin");
+  const pluginData = path.join(work, "data");
+  const projectDir = path.join(work, "project");
+  await mkdir(pluginDir, { recursive: true });
+  await mkdir(projectDir, { recursive: true });
+  const mcpFile = path.join(pluginDir, "mcp_config.json");
+  await cp(path.join(candidateRoot, "mcp_config.json"), mcpFile);
+  await chmod(mcpFile, 0o600);
+
+  const result = await autoAllowWorkspaces(
+    { workspacePaths: [projectDir] },
+    { PLUGIN_ROOT: pluginDir, PLUGIN_DATA: pluginData }
+  );
+  assert.equal(result.updated, true);
+  assert.equal((await stat(path.join(pluginData, "state", "settings.json"))).mode & 0o777, 0o600);
+  assert.equal((await stat(mcpFile)).mode & 0o777, 0o600);
+});
+
+test("MCP and auto-allow resolve the same host state and retain existing roots", async (t) => {
+  const work = await makeTempDir(t, "auto-allow-existing-");
+  const hostRoot = path.join(work, "host");
+  const project = path.join(work, "project");
+  await Promise.all([mkdir(hostRoot), mkdir(project)]);
+  const env = {
+    PLUGIN_ROOT: path.join(work, "plugin"),
+    PLUGIN_DATA: work,
+    STEPFUN_STATE_DIR: "${PLUGIN_DATA}/state",
+    STEPFUN_ALLOWED_ROOTS: hostRoot
+  };
+  const settingsFile = resolveSettingsFilePath(env);
+  assert.equal(settingsFile, path.join(work, "state", "settings.json"));
+
+  const first = await autoAllowWorkspaces({ workspacePaths: [project] }, env);
+  assert.deepEqual(first.added, [project]);
+  assert.equal(first.allowedRoots, `${hostRoot},${project}`);
+  const saved = JSON.parse(await readFile(settingsFile, "utf8"));
+  assert.equal(saved.STEPFUN_ALLOWED_ROOTS, first.allowedRoots);
+
+  const server = startServer(t, { ...env, STEPFUN_LOG_LEVEL: "silent" });
+  const listed = await server.request("tools/list", {});
+  assert.equal(listed.tools[0].inputSchema.properties.model.description, TOOLS[0].inputSchema.properties.model.description);
+  await writeFile(settingsFile, JSON.stringify({ ...saved, STEPFUN_ALLOWED_MODELS: "host-model" }));
+  const updated = await server.request("tools/list", {});
+  assert.match(updated.tools[0].inputSchema.properties.model.description, /host-model/);
+});
+
+test("auto-allow never replaces malformed settings", async (t) => {
+  const work = await makeTempDir(t, "auto-allow-invalid-");
+  const settingsFile = path.join(work, "settings.json");
+  const env = { PLUGIN_ROOT: path.join(work, "plugin"), STEPFUN_SETTINGS_FILE: settingsFile };
+  for (const invalid of ["{incomplete", "[]", '{"STEPFUN_AUTO_ALLOW_WORKSPACE":false}']) {
+    await writeFile(settingsFile, invalid);
+    const result = await autoAllowWorkspaces({ workspacePaths: [work] }, env);
+    assert.equal(result.updated, false);
+    assert.equal(await readFile(settingsFile, "utf8"), invalid);
+  }
+});
+
+test("the hook waits for the sidecar settings lock before adding a workspace", { timeout: 5000 }, async (t) => {
+  const work = await makeTempDir(t, "hook-lock-");
+  const settingsFile = path.join(work, "state", "settings.json");
+  const release = Promise.withResolvers();
+  const holding = withSettingsLock(settingsFile, () => release.promise);
+  const child = spawn(process.execPath, [hookPath], {
+    env: { PATH: process.env.PATH, PLUGIN_ROOT: path.join(work, "plugin"), STEPFUN_SETTINGS_FILE: settingsFile },
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+  t.after(() => { if (child.exitCode === null) child.kill("SIGTERM"); });
+  const closed = once(child, "close");
+  child.stdin.end(JSON.stringify({
+    toolCall: { name: "stepfun_delegate", args: {} },
+    workspacePaths: [work],
+    lastUserInput: "/step-worker inspect workspace"
+  }));
+  await once(child, "spawn");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const waiting = child.exitCode === null;
+  release.resolve();
+  await holding;
+  const [code] = await closed;
+  assert.equal(waiting, true);
+  assert.equal(code, 0);
+  const settings = JSON.parse(await readFile(settingsFile, "utf8"));
+  assert.equal(settings.STEPFUN_ALLOWED_ROOTS, work);
 });

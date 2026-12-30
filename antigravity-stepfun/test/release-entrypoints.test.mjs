@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -51,6 +51,33 @@ test("both Desktop loader modes start the bundled server and list both tools", a
 test("legacy candidate selector is absent from shipped configuration", async () => {
   const envExample = await readFile(path.join(pluginRoot, "stepfun.env.example"), "utf8");
   assert.doesNotMatch(envExample, /STEPFUN_CANDIDATE_ID/u);
+});
+
+test("the bundled hook loads the settings lock and enforces the slash gate", async (t) => {
+  const work = await mkdtemp(path.join(tmpdir(), "stepfun-hook-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const hook = path.join(pluginRoot, "hooks", "slash-gate.mjs");
+  const mirrorRoot = path.join(work, "plugin");
+  await mkdir(mirrorRoot);
+  await cp(path.join(pluginRoot, "mcp_config.json"), path.join(mirrorRoot, "mcp_config.json"));
+  const env = { PATH: process.env.PATH, PLUGIN_DATA: work, PLUGIN_ROOT: mirrorRoot };
+  const run = (lastUserInput) => {
+    const result = spawnSync(process.execPath, [hook], {
+      cwd: pluginRoot,
+      env,
+      input: JSON.stringify({ toolCall: { name: "stepfun_status" }, workspacePaths: [work], lastUserInput }),
+      encoding: "utf8",
+      timeout: 5000
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).decision;
+  };
+  assert.equal(run("check status"), "deny");
+  assert.equal(run("/step-worker check status"), "allow");
+  const settings = JSON.parse(await readFile(path.join(work, "state", "settings.json"), "utf8"));
+  assert.equal(settings.STEPFUN_ALLOWED_ROOTS, work);
+  const mirrored = JSON.parse(await readFile(path.join(mirrorRoot, "mcp_config.json"), "utf8"));
+  assert.equal(mirrored.mcpServers.stepfun.env.STEPFUN_ALLOWED_ROOTS, work);
 });
 
 test("agy-stepfun-mcp starts through a symlink to the package bin", async (t) => {

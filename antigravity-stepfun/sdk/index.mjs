@@ -25,6 +25,8 @@ const PACKAGE_ROOT = dirname(dirname(DEFAULT_SERVER_ENTRY));
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 const FORCE_KILL_GRACE_MS = 1_000;
+const REQUEST_HISTORY_LIMIT = 1_024;
+const WRITE_QUEUE_LIMIT = 1_024;
 const CLIENT_INFO = Object.freeze({ name: "antigravity-stepfun-sdk", version: "0.1.1" });
 
 export class McpClientError extends Error {
@@ -161,15 +163,21 @@ function requestTimeout(options, fallback) {
   return assertTimeout(options?.timeoutMs ?? fallback, "timeoutMs");
 }
 
+function retainRequestId(history, requestId) {
+  history.add(requestId);
+  if (history.size > REQUEST_HISTORY_LIMIT) history.delete(history.values().next().value);
+}
+
 export class McpClient {
   #child;
   #stdin;
   #readline;
   #options;
   #pending = new Map();
-  #issuedIds = new Set();
   #settledIds = new Set();
   #expiredIds = new Set();
+  #writeQueue = [];
+  #backpressured = false;
   #nextId = 1n;
   #state = "open";
   #terminalError;
@@ -211,6 +219,10 @@ export class McpClient {
     child.stderr.resume();
     child.stdout.on("error", (cause) => this.#onStreamError("stdout", cause));
     this.#stdin.on("error", (cause) => this.#onStreamError("stdin", cause));
+    this.#stdin.on("drain", () => {
+      this.#backpressured = false;
+      this.#flushWrites();
+    });
 
     this.#readline = createInterface({ input: child.stdout, crlfDelay: Infinity });
     this.#readline.on("line", (line) => this.#onLine(line));
@@ -345,13 +357,7 @@ export class McpClient {
 
   #request(method, params, timeoutMs) {
     const requestId = String(this.#nextId++);
-    if (this.#issuedIds.has(requestId)) {
-      return rejectedPending(new McpClientError("DUPLICATE_REQUEST_ID", `Request id ${requestId} was already issued.`, {
-        requestId
-      }), requestId);
-    }
     if (this.#state !== "open") return rejectedPending(this.#closedError(), requestId);
-    this.#issuedIds.add(requestId);
 
     const promise = new Promise((resolvePromise, rejectPromise) => {
       const entry = {
@@ -368,7 +374,7 @@ export class McpClient {
       } catch (cause) {
         if (this.#pending.get(requestId) === entry) this.#pending.delete(requestId);
         clearTimeout(entry.timer);
-        this.#expiredIds.add(requestId);
+        retainRequestId(this.#expiredIds, requestId);
         const error = cause instanceof McpClientError
           ? cause
           : new McpClientError("PROTOCOL_ERROR", `Failed to serialize the ${method} request.`, {
@@ -385,7 +391,7 @@ export class McpClient {
   #onRequestTimeout(entry) {
     if (this.#pending.get(entry.requestId) !== entry) return;
     this.#pending.delete(entry.requestId);
-    this.#expiredIds.add(entry.requestId);
+    retainRequestId(this.#expiredIds, entry.requestId);
     try {
       this.#sendCancellation(entry.requestId, "Request timed out.");
     } catch {
@@ -410,6 +416,13 @@ export class McpClient {
     if (!this.#stdin || this.#stdin.destroyed || this.#stdin.writableEnded || !this.#stdin.writable) {
       throw new McpClientError("TRANSPORT_CLOSED", "The MCP server stdin is not writable.");
     }
+    // Closing adds at most one cancellation per pending request.
+    const queueLimit = WRITE_QUEUE_LIMIT + (this.#state === "closing" ? this.#pending.size : 0);
+    if (this.#writeQueue.length >= queueLimit) {
+      throw new McpClientError("TRANSPORT_ERROR", "The MCP server stdin write queue is full.", {
+        details: { reason: "WRITE_QUEUE_FULL" }
+      });
+    }
 
     let line;
     try {
@@ -420,7 +433,42 @@ export class McpClient {
         details: { reason: "SERIALIZATION" }
       });
     }
-    this.#stdin.write(`${line}\n`);
+    this.#writeQueue.push(`${line}\n`);
+    this.#flushWrites();
+    if (this.#state === "closed") throw this.#closedError();
+  }
+
+  #flushWrites(ignoreBackpressure = false) {
+    if (this.#backpressured && !ignoreBackpressure) return;
+    if (ignoreBackpressure) this.#backpressured = false;
+
+    while (this.#writeQueue.length > 0) {
+      if (!this.#stdin || this.#stdin.destroyed || this.#stdin.writableEnded || !this.#stdin.writable) {
+        this.#writeQueue.length = 0;
+        if (this.#state === "open") {
+          this.#fail(new McpClientError("TRANSPORT_CLOSED", "The MCP server stdin is not writable."));
+        }
+        return;
+      }
+
+      const line = this.#writeQueue.shift();
+      try {
+        const ready = this.#stdin.write(line);
+        if (!ready && !ignoreBackpressure) {
+          this.#backpressured = true;
+          return;
+        }
+      } catch (cause) {
+        this.#writeQueue.length = 0;
+        if (this.#state === "open") {
+          this.#fail(new McpClientError("TRANSPORT_ERROR", "MCP stdin stream failed.", {
+            cause,
+            details: { stream: "stdin" }
+          }));
+        }
+        return;
+      }
+    }
   }
 
   #onLine(line) {
@@ -487,7 +535,7 @@ export class McpClient {
 
     this.#pending.delete(requestId);
     clearTimeout(entry.timer);
-    this.#settledIds.add(requestId);
+    retainRequestId(this.#settledIds, requestId);
     if (hasError) {
       entry.reject(new McpClientError("PROTOCOL_ERROR", message.error.message, {
         requestId,
@@ -509,7 +557,7 @@ export class McpClient {
   #rejectAll(error) {
     for (const entry of this.#pending.values()) {
       clearTimeout(entry.timer);
-      this.#expiredIds.add(entry.requestId);
+      retainRequestId(this.#expiredIds, entry.requestId);
       entry.reject(error);
     }
     this.#pending.clear();
@@ -554,7 +602,13 @@ export class McpClient {
   }
 
   #endStdin() {
-    if (!this.#stdin || this.#stdin.destroyed || this.#stdin.writableEnded) return;
+    if (!this.#stdin || this.#stdin.destroyed || this.#stdin.writableEnded) {
+      this.#writeQueue.length = 0;
+      this.#backpressured = false;
+      return;
+    }
+    if (this.#state === "closing") this.#flushWrites(true);
+    else this.#writeQueue.length = 0;
     try {
       this.#stdin.end();
     } catch {

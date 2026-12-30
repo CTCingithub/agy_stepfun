@@ -14,6 +14,7 @@ export type {
   DelegateInput,
   DelegateResult,
   DefaultProtocolVersion,
+  EffortLevel,
   ErrorCode,
   McpTextContent,
   McpToolResult,

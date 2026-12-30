@@ -101,7 +101,9 @@ node scripts/manage-plugin.mjs uninstall
 ~/.gemini/config/plugins/antigravity-stepfun/
 ```
 
-放置后启用插件，**完全退出并重启 Desktop App**。Linux Desktop 下的 **Step Worker Settings** 面板与 `/step-worker` 门禁已实测通过；macOS / Windows Desktop 安装与重启后行为尚待目标环境验收。
+放置后启用插件，**完全退出并重启 Desktop App**。Linux Desktop 下的 **Step Worker Settings** 面板与 `/step-worker` 门禁已在发布版实测；本次安全调整后需在宿主中复验，macOS / Windows Desktop 安装与重启后行为尚待目标环境验收。
+
+安装与升级会拒绝替换非本插件的目录，并拒绝源目录与安装目录相等、互相包含或通过符号链接重叠。运行已安装副本中的 `upgrade.mjs` 时，默认只升级该副本；要升级其他安装，请显式指定 `--target` 或 `--scope`。升级保留附加 MCP 服务、非敏感配置和用户 Hook；安装状态摘要只展示公开配置白名单。
 
 ## 3. 双 MCP 启动配置
 
@@ -118,7 +120,7 @@ GUI 启动的 MCP 进程不一定继承终端里的 `export`。最推荐的方�
 
 ## 4. 委派必需项与非敏感配置
 
-委派调用要求 `cwd` 是绝对目录，并且位于至少一个允许根目录内：
+委派调用要求 `cwd` 是当前平台的绝对目录（Windows 支持盘符和 UNC 路径），并且位于至少一个允许根目录内：
 
 ```json
 {

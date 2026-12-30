@@ -1,16 +1,34 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadConfig } from "../src/config.mjs";
+import { SETTINGS_KEYS, loadConfig } from "../src/config.mjs";
 import { auditReleaseFiles, replaceDirectory, stagePluginTree } from "./release-files.mjs";
 
 const defaultSourceRoot = fileURLToPath(new URL("../", import.meta.url));
 const PLUGIN_NAME = "antigravity-stepfun";
+const SLASH_GATE_HOOK = "step-worker-slash-gate";
 const LEGACY_ENV_KEYS = new Set(["STEPFUN_CANDIDATE_ID"]);
 const INSTALL_META_FILE = ".install-meta.json";
+const PUBLIC_ENV_KEYS = new Set([
+  ...SETTINGS_KEYS,
+  "STEPFUN_DEFAULT_THINKING",
+  "STEPFUN_MAX_OUTPUT_BYTES",
+  "STEPFUN_MAX_STDERR_BYTES",
+  "STEPFUN_SETTINGS_FILE",
+  "STEPFUN_STATE_DIR",
+  "STEPFUN_LOG_DIR"
+]);
+
+function publicEnv(env) {
+  if (!env || typeof env !== "object" || Array.isArray(env)) return {};
+  return Object.fromEntries(
+    Object.entries(env).filter(([name, value]) => PUBLIC_ENV_KEYS.has(name) && typeof value === "string")
+  );
+}
 
 const VALUE_FLAGS = new Map([
   ["--scope", "scope"],
@@ -40,7 +58,7 @@ export function usageText() {
 
 Actions:
   install     Install the clean plugin bundle to Antigravity Desktop global or workspace plugins dir
-  upgrade     Atomically upgrade an existing installation while preserving user MCP env customizations (alias: update)
+  upgrade     Atomically upgrade an existing installation while preserving user MCP and hook customizations (alias: update)
   uninstall   Safely remove an installed antigravity-stepfun plugin directory
   status      Inspect the current installation state, paths, and non-sensitive configuration
 
@@ -57,7 +75,7 @@ Options:
   --step-bin <path>           Set STEPFUN_STEP_BIN
   --node-bin <path>           Set MCP server, hook & sidecar command executable path
   --pin-node                  Pin MCP server, hook & sidecar commands to the current Node binary
-  --force                     install: overwrite existing dir; uninstall: skip plugin.json name check
+  --force                     install: replace an existing plugin; uninstall: skip plugin.json name check
   --install-if-missing        upgrade: install cleanly if target does not exist yet
   --if-present                uninstall: exit 0 cleanly if target does not exist
   --dry-run                   Validate and print planned action without writing disk
@@ -154,11 +172,29 @@ export function resolveInstallTarget(options, {
 
 async function pathExists(target) {
   try {
-    await access(target);
+    await lstat(target);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
   }
+}
+
+async function canonicalPath(location) {
+  try {
+    return await realpath(location);
+  } catch (error) {
+    // Resolve existing ancestors of a new target, but never follow a dangling link as a missing path.
+    if (error?.code !== "ENOENT" || await pathExists(location)) throw error;
+    const parent = path.dirname(location);
+    if (parent === location) throw error;
+    return path.join(await canonicalPath(parent), path.basename(location));
+  }
+}
+
+function sameOrChild(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 async function readJsonSafe(filePath) {
@@ -167,6 +203,18 @@ async function readJsonSafe(filePath) {
   } catch {
     return null;
   }
+}
+
+async function resolveUpgradeTarget(options, { installRoot, cwd, env }) {
+  const explicitTarget = options.target !== undefined || options.scope !== undefined || options.workspace !== undefined;
+  const metaPath = path.join(installRoot, INSTALL_META_FILE);
+  if (explicitTarget || !(await pathExists(metaPath))) return resolveInstallTarget(options, { cwd, env });
+
+  const meta = await readJsonSafe(metaPath);
+  if (meta?.pluginName !== PLUGIN_NAME || !["global", "workspace", "custom"].includes(meta.scope)) {
+    throw new Error(`Invalid ${INSTALL_META_FILE} in ${installRoot}. Specify --target or --scope explicitly.`);
+  }
+  return { scope: meta.scope, target: installRoot, workspaceDir: null };
 }
 
 function buildExplicitOverrides(options, { scope, workspaceDir, action }) {
@@ -191,7 +239,7 @@ function buildExplicitOverrides(options, { scope, workspaceDir, action }) {
   return { envOverrides, commandOverride };
 }
 
-export function mergeMcpDocument({ templateDoc, existingDoc, envOverrides, commandOverride, preserveExisting }) {
+export function mergeMcpDocument({ templateDoc, existingDoc, envOverrides = {}, commandOverride, preserveExisting }) {
   const nextDoc = structuredClone(templateDoc);
   const templateEntry = nextDoc?.mcpServers?.stepfun;
   const existingEntry = existingDoc?.mcpServers?.stepfun;
@@ -199,7 +247,19 @@ export function mergeMcpDocument({ templateDoc, existingDoc, envOverrides, comma
     throw new Error("Template MCP configuration is missing mcpServers.stepfun.");
   }
 
-  const mergedEnv = { ...(templateEntry.env ?? {}) };
+  if (preserveExisting) {
+    const userEntry = existingEntry && typeof existingEntry === "object" && !Array.isArray(existingEntry)
+      ? existingEntry
+      : {};
+    nextDoc.mcpServers = {
+      ...nextDoc.mcpServers,
+      ...existingDoc?.mcpServers,
+      stepfun: { ...userEntry, ...templateEntry }
+    };
+  }
+
+  const mergedEntry = nextDoc.mcpServers.stepfun;
+  const mergedEnv = { ...(mergedEntry.env ?? {}) };
   if (preserveExisting && existingEntry?.env && typeof existingEntry.env === "object") {
     for (const [key, value] of Object.entries(existingEntry.env)) {
       if (LEGACY_ENV_KEYS.has(key)) continue;
@@ -209,12 +269,12 @@ export function mergeMcpDocument({ templateDoc, existingDoc, envOverrides, comma
   for (const [key, value] of Object.entries(envOverrides)) {
     mergedEnv[key] = value;
   }
-  templateEntry.env = mergedEnv;
+  mergedEntry.env = mergedEnv;
 
   if (commandOverride) {
-    templateEntry.command = commandOverride;
+    mergedEntry.command = commandOverride;
   } else if (preserveExisting && typeof existingEntry?.command === "string" && existingEntry.command.trim() !== "") {
-    templateEntry.command = existingEntry.command;
+    mergedEntry.command = existingEntry.command;
   }
   return nextDoc;
 }
@@ -227,16 +287,20 @@ export function formatHookNodeCommand(nodeBin) {
   return `${quoted} ./hooks/slash-gate.mjs`;
 }
 
-function extractHookNodeCommand(hooksDoc) {
-  const command = hooksDoc?.["step-worker-slash-gate"]?.PreToolUse?.[0]?.hooks?.[0]?.command;
-  if (typeof command !== "string") return undefined;
-  const suffix = " ./hooks/slash-gate.mjs";
-  if (!command.endsWith(suffix)) return undefined;
-  let prefix = command.slice(0, -suffix.length).trim();
-  if (prefix.startsWith('"') && prefix.endsWith('"') && prefix.length >= 2) {
-    prefix = prefix.slice(1, -1).replaceAll('\\"', '"');
+function findSlashGateHook(hooksDoc) {
+  const groups = hooksDoc?.[SLASH_GATE_HOOK]?.PreToolUse;
+  if (!Array.isArray(groups)) return undefined;
+  for (const [groupIndex, group] of groups.entries()) {
+    if (!Array.isArray(group?.hooks)) continue;
+    for (const [hookIndex, hook] of group.hooks.entries()) {
+      if (typeof hook?.command !== "string") continue;
+      const match = /^(?:"([^"]+)"|(\S+))\s+(?:\.\/)?hooks[\\/]slash-gate\.mjs(?:\s|$)/u.exec(hook.command.trim());
+      if (!match) continue;
+      const nodeBin = (match[1] ?? match[2]).replaceAll('\\"', '"');
+      return { groupIndex, group, hookIndex, hook, nodeBin: nodeBin === "node" ? undefined : nodeBin };
+    }
   }
-  return prefix && prefix !== "node" ? prefix : undefined;
+  return undefined;
 }
 
 export function mergeHooksDocument({
@@ -247,16 +311,33 @@ export function mergeHooksDocument({
   preserveExisting
 }) {
   const nextHooks = structuredClone(templateHooks);
-  const hookEntry = nextHooks?.["step-worker-slash-gate"]?.PreToolUse?.[0]?.hooks?.[0];
+  const templateGate = nextHooks?.[SLASH_GATE_HOOK];
+  const templateGroup = templateGate?.PreToolUse?.[0];
+  const hookEntry = templateGroup?.hooks?.[0];
   if (!hookEntry || typeof hookEntry !== "object") {
     throw new Error("Template hooks.json is missing step-worker-slash-gate PreToolUse command.");
   }
+  const existing = preserveExisting ? findSlashGateHook(existingHooks) : undefined;
   const pinnedNode = commandOverride
-    || (preserveExisting ? (existingMcpCommand || extractHookNodeCommand(existingHooks)) : undefined);
+    || (preserveExisting ? (existing?.nodeBin || existingMcpCommand) : undefined);
   if (pinnedNode && pinnedNode !== "node") {
     hookEntry.command = formatHookNodeCommand(pinnedNode);
   }
-  return nextHooks;
+  if (!preserveExisting) return nextHooks;
+
+  const existingGate = existingHooks?.[SLASH_GATE_HOOK];
+  const mergedGate = { ...existingGate, ...templateGate };
+  if (existing) {
+    if (existing.hook.timeout !== undefined) hookEntry.timeout = existing.hook.timeout;
+    const hooks = [...existing.group.hooks];
+    hooks[existing.hookIndex] = hookEntry;
+    const groups = [...existingGate.PreToolUse];
+    groups[existing.groupIndex] = { ...existing.group, ...templateGroup, hooks };
+    mergedGate.PreToolUse = groups;
+  } else if (Array.isArray(existingGate?.PreToolUse)) {
+    mergedGate.PreToolUse = [...templateGate.PreToolUse, ...existingGate.PreToolUse];
+  }
+  return { ...existingHooks, ...nextHooks, [SLASH_GATE_HOOK]: mergedGate };
 }
 
 export function mergeSidecarDocument({
@@ -292,7 +373,7 @@ async function resolveEffectiveSource({
   if (options.source !== undefined) {
     if (options.source.trim() === "") throw new Error("--source must not be empty.");
     effectiveSource = path.resolve(cwd, options.source);
-  } else if (effectiveAction === "upgrade" && path.resolve(defaultSource) === path.resolve(target)) {
+  } else if (effectiveAction === "upgrade" && await canonicalPath(defaultSource) === await canonicalPath(target)) {
     const meta = await readJsonSafe(path.join(target, INSTALL_META_FILE));
     if (typeof meta?.sourceDir === "string" && meta.sourceDir.trim() !== "") {
       effectiveSource = path.resolve(meta.sourceDir);
@@ -303,8 +384,11 @@ async function resolveEffectiveSource({
     }
   }
 
-  if (path.resolve(effectiveSource) === path.resolve(target)) {
-    throw new Error(`Source directory ${effectiveSource} matches target ${target}. Pass --source <path/to/antigravity-stepfun>.`);
+  const realSource = await canonicalPath(effectiveSource);
+  const realTarget = await canonicalPath(target);
+  if (sameOrChild(effectiveSource, target) || sameOrChild(target, effectiveSource)
+    || sameOrChild(realSource, realTarget) || sameOrChild(realTarget, realSource)) {
+    throw new Error(`Source and target directories overlap: ${effectiveSource} and ${target}. Choose separate directories.`);
   }
   const sourceManifest = await readJsonSafe(path.join(effectiveSource, "plugin.json"));
   if (sourceManifest?.name !== PLUGIN_NAME || !(await pathExists(path.join(effectiveSource, "src", "server.mjs")))) {
@@ -324,6 +408,7 @@ function validateConfigFromEnv(env, sourceRoot) {
 }
 
 function verifyInstalledServer(pluginDir, envConfig) {
+  const pluginData = mkdtempSync(path.join(path.dirname(pluginDir), "verify-data-"));
   const requests = [
     {
       jsonrpc: "2.0",
@@ -334,12 +419,14 @@ function verifyInstalledServer(pluginDir, envConfig) {
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }
   ];
-  const expandedEnv = { ...process.env };
+  const expandedEnv = { ...process.env, STEPFUN_SETTINGS_FILE: "", STEPFUN_DEFAULT_THINKING: "" };
   for (const [key, value] of Object.entries(envConfig)) {
     expandedEnv[key] = String(value)
       .replaceAll("${PLUGIN_ROOT}", pluginDir)
-      .replaceAll("${PLUGIN_DATA}", os.tmpdir());
+      .replaceAll("${PLUGIN_DATA}", pluginData);
   }
+  expandedEnv.STEPFUN_STATE_DIR = path.join(pluginData, "state");
+  expandedEnv.STEPFUN_LOG_DIR = path.join(pluginData, "logs");
   expandedEnv.STEPFUN_LOG_LEVEL = "silent";
   const result = spawnSync(process.execPath, [path.join(pluginDir, "src", "server.mjs")], {
     cwd: pluginDir,
@@ -363,10 +450,13 @@ function verifyInstalledServer(pluginDir, envConfig) {
 export async function runPluginAction(action, options = {}, {
   sourceRoot = defaultSourceRoot,
   cwd = process.cwd(),
-  env = process.env
+  env = process.env,
+  useInstallLocation = false
 } = {}) {
   const resolvedDefaultSource = path.resolve(sourceRoot);
-  const { scope, target, workspaceDir } = resolveInstallTarget(options, { cwd, env });
+  const { scope, target, workspaceDir } = action === "upgrade" && useInstallLocation
+    ? await resolveUpgradeTarget(options, { installRoot: resolvedDefaultSource, cwd, env })
+    : resolveInstallTarget(options, { cwd, env });
   const targetExists = await pathExists(target);
 
   if (action === "status") {
@@ -389,9 +479,9 @@ export async function runPluginAction(action, options = {}, {
       sourceDir: meta?.sourceDir ?? null,
       updatedAt: meta?.updatedAt ?? null,
       command: nativeCfg?.mcpServers?.stepfun?.command ?? null,
-      hookCommand: hooksCfg?.["step-worker-slash-gate"]?.PreToolUse?.[0]?.hooks?.[0]?.command ?? null,
+      hookCommand: findSlashGateHook(hooksCfg)?.hook.command ?? null,
       sidecarCommand: sidecarCfg?.command ?? null,
-      env: nativeCfg?.mcpServers?.stepfun?.env ?? {}
+      env: publicEnv(nativeCfg?.mcpServers?.stepfun?.env)
     };
   }
 
@@ -424,6 +514,13 @@ export async function runPluginAction(action, options = {}, {
       dryRun: options.dryRun === true,
       restartRequired: true
     };
+  }
+
+  if (targetExists) {
+    const manifest = await readJsonSafe(path.join(target, "plugin.json"));
+    if (manifest?.name !== PLUGIN_NAME) {
+      throw new Error(`Refusing to replace ${target}: plugin.json name is not "${PLUGIN_NAME}".`);
+    }
   }
 
   let isUpgrade = action === "upgrade";
@@ -508,9 +605,9 @@ export async function runPluginAction(action, options = {}, {
       version: pkg.version,
       dryRun: true,
       command: nextNative.mcpServers.stepfun.command,
-      hookCommand: nextHooks["step-worker-slash-gate"].PreToolUse[0].hooks[0].command,
+      hookCommand: findSlashGateHook(nextHooks)?.hook.command ?? null,
       sidecarCommand: nextSidecar?.command ?? null,
-      env: nextNative.mcpServers.stepfun.env,
+      env: publicEnv(nextNative.mcpServers.stepfun.env),
       restartRequired: true
     };
   }
@@ -553,9 +650,9 @@ export async function runPluginAction(action, options = {}, {
     version: pkg.version,
     preservedExistingConfig: preserveExisting,
     command: nextNative.mcpServers.stepfun.command,
-    hookCommand: nextHooks["step-worker-slash-gate"].PreToolUse[0].hooks[0].command,
+    hookCommand: findSlashGateHook(nextHooks)?.hook.command ?? null,
     sidecarCommand: nextSidecar?.command ?? null,
-    env: nextNative.mcpServers.stepfun.env,
+    env: publicEnv(nextNative.mcpServers.stepfun.env),
     verifiedEntrypoint: true,
     restartRequired: true,
     note: "Fully quit and restart Antigravity Desktop App for changes to take effect."

@@ -66,9 +66,11 @@ Run `node src/server.mjs` (or `agy-stepfun-mcp` after `npm link`). Standard outp
 
 Desktop GUI-launched MCP processes may not inherit shell `export` values. After installing, open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`) — English default with `简体中文` switcher — to configure free-form allowed models, default model, default reasoning effort, max concurrency, workspace roots, and operational logs. Saving writes `${PLUGIN_DATA}/state/settings.json` and mirrors into `mcp_config.json` / `mcp.json`; `src/server.mjs` hot-reloads changes on the next MCP call without restarting Desktop. [`stepfun.env.example`](stepfun.env.example) provides a non-sensitive template. Never put tokens or API keys in configuration files.
 
+When the host supplies a Sidecar token, both the settings UI and API require it. The Sidecar accepts only trusted loopback Host/Origin values, does not use wildcard CORS, and serializes multi-file settings updates with rollback on failure. Configuration snapshots keep queued calls consistent across hot reloads.
+
 When `STEPFUN_STEP_BIN` is unset, empty, or `"step"`, and `"step"` is not on `PATH`, the server probes POSIX user paths (`~/.stepcode/bin/step`, `~/.local/bin/step`, `/opt/homebrew/bin/step`, `/usr/local/bin/step`) or Windows user paths (`%USERPROFILE%\.stepcode\bin\step.exe`, `%LOCALAPPDATA%\stepcode\bin\step.exe`) before falling back to `"step"`.
 
-Delegate calls require an absolute `cwd` inside at least one root in `STEPFUN_ALLOWED_ROOTS` (verified via `realpath` against segment-prefix and symlink escapes). By default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`), `/step-worker` automatically trusts host `workspacePaths` into `settings.json` and MCP configs on first use in a new project.
+Delegate calls require a platform-absolute `cwd` (including Windows drive-letter and UNC paths) inside at least one root in `STEPFUN_ALLOWED_ROOTS` (verified via `realpath` against segment-prefix and symlink escapes). By default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`), `/step-worker` automatically trusts host `workspacePaths` into `settings.json` and MCP configs on first use in a new project.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -120,7 +122,7 @@ Host-namespaced tools follow `<plugin-name>_<server-name>` (typically `antigravi
 
 ### `stepfun_status`
 
-Accepts `{}` only and invokes `step auth check --provider step --json --no-refresh`. Has an independent active-call cap (4) so it is never blocked when `stepfun_delegate` reaches its 20-call saturation cap. Only whitelisted fields (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only `allowedModels`, `defaultModel`, and `defaultEffort` when configured with a concrete effort — omitted when `auto`) can appear in `result`. Unauthenticated states (such as `not_ready`) map to `AUTH_REQUIRED` without leaking `reason`, account, email, token, or unknown fields.
+Accepts `{}` only and invokes `step auth check --provider step --json --no-refresh`. Has an independent active-call cap (4) so it is never blocked when `stepfun_delegate` reaches its 20-call saturation cap. A successful check requires an explicit ready state or a true authentication flag. Only whitelisted fields (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only `allowedModels` and `defaultModel` when an allowlist is set, and `defaultEffort` for a concrete configured level — omitted when `auto`) can appear in `result`. Unauthenticated states (such as `not_ready`) map to `AUTH_REQUIRED` without leaking `reason`, account, email, token, or unknown fields.
 
 ## Result Contract, Lifecycle & SDK
 
@@ -143,4 +145,4 @@ npm run bench
 npm run package:release
 ```
 
-`npm run package:release` generates `dist/` archives (`v0.1.1`), `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` (`"private": true`; **no `npm publish` has been executed**). Automated suites + Linux Desktop **Step Worker Settings** UI / `/step-worker` gate + local `step` CLI `read-only` & temp-repo `workspace-write` smoke runs are verified; Windows descendant-process cleanup, isolated `full` profile, macOS/Windows Desktop UI, and real-account billing/savings remain unverified.
+`npm run package:release` generates `dist/` archives, `RELEASE_NOTES.md`, `test-report.json`, and `SHA256SUMS` (`"private": true`; **no `npm publish` has been executed**). The v0.1.1 release previously passed Linux Desktop **Step Worker Settings** UI / `/step-worker` and local `step` CLI smoke runs. Recheck the updated Sidecar in Desktop before release; Windows descendant-process cleanup, isolated `full` profile, macOS/Windows Desktop UI, and real-account billing/savings remain unverified.

@@ -570,7 +570,7 @@
       }
     }
 
-    function applyTranslations() {
+    function applyTranslations(defaultModel) {
       document.documentElement.lang = currentLang === "zh-CN" ? "zh-CN" : "en";
       document.title = t("title");
       for (const el of document.querySelectorAll("[data-i18n]")) {
@@ -586,7 +586,7 @@
       els.logFilePath.textContent = lastLogFile ? `${t("logPathPrefix")}${lastLogFile}` : "";
       els.logSizeText.textContent = formatBytes(lastLogBytes);
       renderAuthBadge();
-      renderModelChips();
+      renderModelChips(defaultModel);
     }
 
     function showBanner(type, text) {
@@ -763,9 +763,10 @@
           const prevList = [...allowedModelsList];
           const prevDefault = getDefaultModelValue();
           allowedModelsList = allowedModelsList.filter((item) => item !== model);
+          const removedDefault = prevDefault === model || prevDefault.startsWith(`${model}:`);
           const nextDefault = allowedModelsList.length === 0
             ? ""
-            : (prevDefault === model ? allowedModelsList[0] : prevDefault);
+            : (removedDefault ? allowedModelsList[0] : prevDefault);
           renderModelChips(nextDefault);
           void persistModelSelection(prevList, prevDefault);
         });
@@ -817,7 +818,7 @@
       lastSettingsFile = data.settingsFile || "";
       lastLogFile = data.logFile || "";
       lastLogBytes = Number(data.logFileBytes) || 0;
-      applyTranslations();
+      applyTranslations(s.STEPFUN_DEFAULT_MODEL || "");
     }
 
     async function loadSettings() {

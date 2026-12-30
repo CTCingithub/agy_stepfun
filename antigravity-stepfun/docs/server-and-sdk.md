@@ -21,10 +21,12 @@ node src/server.mjs
 - `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）控制，超出上限的请求进入 FIFO 队列；`stepfun_status` 不受并发限制阻塞并享有独立活跃请求上限（4）。
 - 写权限 profile（`workspace-write`、`full`）在 canonical 路径存在包含关系（同目录或父子目录）时自动串行；锁与并发槽在成功、失败、取消或超时后释放。
 - 超时、取消、stdout 超限和 stdin EOF 都进入统一终止流程；子进程以 `stdio: ["ignore", "pipe", "pipe"]` 启动，不会因等待 stdin EOF 而挂起。
+- 每次工具调用固定配置与子进程环境快照；热更新只影响后续请求，排队任务不会混用新旧模型、命令或环境。
 - POSIX：`SIGTERM`，2 秒后必要时 `SIGKILL`，目标是独立进程组。
 - Windows：只保证直接子进程信号；后代进程清理未验证。
 - EOF 后不发送迟到响应，关闭幂等。
-- delegate 接受单 JSON 对象、无歧义 JSONL，以及以 `agent_settled` 或非重试 `agent_end` 收尾的真实 Step Code JSONL；只提取最终 assistant 文本。
+- delegate 接受单 JSON 对象、无歧义 JSONL，以及以 `agent_settled` 或非重试 `agent_end` 收尾的真实 Step Code JSONL；只提取最终 assistant 文本。终止错误优先于旧文本，只有后续成功文本才能覆盖通用中间错误。
+- stdout 背压期间继续接收取消与 EOF；普通请求最多延后 1 MiB，超出时关闭连接并取消活动调用。
 - `stepfun_status` 只接受 `{}`，`not_ready` 映射为 `AUTH_REQUIRED`，结果只含安全白名单字段，不公开 `reason`、账号或凭据。
 
 服务端不会安装 `step`、刷新凭据或持久化提示词。真实委派前必须由使用者配置并认证本机 CLI。
@@ -45,6 +47,8 @@ node src/server.mjs
 | `close()` | 结束 stdin、等待退出，必要时终止进程 |
 
 `PendingCall` 暴露 `requestId`、`promise` 和 `cancel(reason?)`，可直接 `await`。
+
+SDK 的 stdin 写入使用有界 FIFO 队列并响应背压；队列满时返回 `TRANSPORT_ERROR`（`details.reason: "WRITE_QUEUE_FULL"`）。已完成与已过期请求 ID 各保留最近 1024 个，用于窗口内的重复/迟到响应检测。`close()` 会按序发送待处理取消通知，再通过既有 SIGTERM/SIGKILL 机制有界退出。
 
 ## 3. 完整 fake CLI 示例
 
@@ -102,7 +106,7 @@ try {
 ## 6. 重试与关闭建议
 
 - 默认不在 SDK 中自动重试。
-- 服务端仅在 `STEPFUN_ENABLE_RETRY=true` 时，对 status/read-only 的明确启动前 `EAGAIN` 或 `ENOMEM` 做最多第二次尝试。
+- 服务端仅在 `STEPFUN_ENABLE_RETRY=true` 时，对 status/read-only 的明确启动前 `EAGAIN` 或 `ENOMEM` 做最多第二次尝试；重试共享同一绝对 deadline，不会重置完整超时。
 - 只有 `error.retryable=true` 才可考虑客户端侧重试，并仍应使用幂等/只读操作。
 - 写操作、full、已启动进程失败、超时、取消、输出超限、协议错误和认证错误不得盲目重试。
 - `close()` 应放在 `finally` 中。若仍有活动请求，先取消并等待结果，再关闭，便于获得明确的 `CANCELLED`。

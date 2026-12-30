@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { candidateRoot, makeTempDir } from "../test-utils/helpers.mjs";
+import { candidateRoot } from "../test-utils/helpers.mjs";
 import {
   mergeMcpDocument,
   parseCliArgs,
@@ -11,6 +12,21 @@ import {
   runPluginAction,
   usageText
 } from "../scripts/manage-plugin.mjs";
+
+// Installation targets must be outside the source tree, including in overlap tests.
+async function makeTempDir(t, prefix) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+async function writeJson(filePath, value) {
+  await writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+async function readJson(filePath) {
+  return JSON.parse(await readFile(filePath, "utf8"));
+}
 
 async function exists(filePath) {
   try {
@@ -128,6 +144,97 @@ test("mergeMcpDocument preserves non-legacy env + command during upgrade and str
   assert.equal(upgraded.mcpServers.stepfun.env.STEPFUN_DEFAULT_EFFORT, "high");
   assert.equal(upgraded.mcpServers.stepfun.env.STEPFUN_MAX_CONCURRENCY, "2");
   assert.equal(upgraded.mcpServers.stepfun.env.STEPFUN_CUSTOM_FLAG, "keep-me");
+});
+
+test("plugin status exposes only documented non-sensitive environment values", async (t) => {
+  const target = await makeTempDir(t, "status-redaction-");
+  await writeFile(path.join(target, "plugin.json"), JSON.stringify({ name: "antigravity-stepfun", version: "0.1.1" }));
+  await writeFile(path.join(target, "mcp_config.json"), JSON.stringify({
+    mcpServers: {
+      stepfun: {
+        env: {
+          STEPFUN_ALLOWED_MODELS: "step-5",
+          STEPFUN_LOG_DIR: "/tmp/stepfun-logs",
+          STEPFUN_CUSTOM_FLAG: "not-public",
+          STEPFUN_API_KEY: "synthetic-secret-value",
+          STEPFUN_AUTHORIZATION: "synthetic-authorization",
+          STEPFUN_SESSION_ID: "synthetic-session",
+          STEPFUN_TOKEN_LIMIT: "not-public-either",
+          OTHER_TOKEN: "also-hidden"
+        }
+      }
+    }
+  }));
+
+  const summary = await runPluginAction("status", { target }, { sourceRoot: candidateRoot });
+  assert.deepEqual(summary.env, {
+    STEPFUN_ALLOWED_MODELS: "step-5",
+    STEPFUN_LOG_DIR: "/tmp/stepfun-logs"
+  });
+  for (const hidden of ["synthetic-secret-value", "synthetic-authorization", "synthetic-session", "not-public", "also-hidden"]) {
+    assert.equal(JSON.stringify(summary).includes(hidden), false);
+  }
+});
+
+test("install --force and upgrade refuse foreign or unidentified directories without changing them", async (t) => {
+  const target = path.join(await makeTempDir(t, "foreign-target-"), "antigravity-stepfun");
+  const manifest = path.join(target, "plugin.json");
+  const sentinel = path.join(target, "keep.txt");
+  await mkdir(target);
+  await writeFile(sentinel, "untouched");
+  await writeJson(manifest, { name: "other-plugin" });
+
+  for (const action of ["install", "upgrade"]) {
+    const options = action === "install" ? { target, force: true } : { target };
+    await assert.rejects(
+      runPluginAction(action, options, { sourceRoot: candidateRoot }),
+      /plugin\.json name/
+    );
+    assert.equal(await readFile(sentinel, "utf8"), "untouched");
+    assert.deepEqual(await readJson(manifest), { name: "other-plugin" });
+  }
+
+  await writeFile(manifest, "invalid JSON");
+  await assert.rejects(runPluginAction("upgrade", { target }, { sourceRoot: candidateRoot }), /plugin\.json name/);
+  assert.equal(await readFile(manifest, "utf8"), "invalid JSON");
+  await rm(manifest);
+  await assert.rejects(runPluginAction("install", { target, force: true }, { sourceRoot: candidateRoot }), /plugin\.json name/);
+  assert.equal(await readFile(sentinel, "utf8"), "untouched");
+});
+
+test("install and upgrade reject overlapping source and target paths, including symlink aliases", async (t) => {
+  const root = await makeTempDir(t, "overlap-");
+  const parent = path.join(root, "parent");
+  const source = path.join(parent, "bundle");
+  const alias = path.join(root, "alias");
+  const sentinel = path.join(source, "keep.txt");
+  await runPluginAction("install", { target: source }, { sourceRoot: candidateRoot });
+  await writeJson(path.join(parent, "plugin.json"), { name: "antigravity-stepfun" });
+  await writeFile(sentinel, "untouched");
+  await symlink(source, alias, process.platform === "win32" ? "junction" : "dir");
+
+  for (const [sourceRoot, target] of [
+    [source, source],
+    [source, alias],
+    [source, path.join(source, "nested", "target")],
+    [alias, path.join(alias, "nested", "target")],
+    [source, parent]
+  ]) {
+    const dryRun = !(await exists(target));
+    for (const action of ["install", "upgrade"]) {
+      await assert.rejects(
+        runPluginAction(action, { source: sourceRoot, target, force: true, installIfMissing: true, dryRun }, { cwd: root }),
+        /Source and target.*overlap/i
+      );
+      assert.equal(await readFile(sentinel, "utf8"), "untouched");
+      assert.equal(await exists(path.join(source, "nested")), false);
+    }
+  }
+
+  const sibling = await runPluginAction("install", {
+    target: `${source}-copy`, dryRun: true
+  }, { sourceRoot: source });
+  assert.equal(sibling.dryRun, true);
 });
 
 test("runPluginAction install stages clean bundle, writes configs, and checks collision / --force", async (t) => {
@@ -254,6 +361,84 @@ test("runPluginAction upgrade preserves config, cleans legacy env, supports --in
   assert.equal("STEPFUN_CANDIDATE_ID" in upgraded.env, false);
 });
 
+test("upgrade merges custom MCP settings and hooks without exposing them in summaries", async (t) => {
+  const target = path.join(await makeTempDir(t, "upgrade-merge-"), "plugin");
+  const context = { sourceRoot: candidateRoot };
+  await runPluginAction("install", { target }, context);
+  const otherServer = { command: "other-server", args: ["--custom"], env: { PRIVATE_LABEL: "not-for-summary" } };
+  const configNames = ["mcp_config.json", "mcp.json"];
+  for (const name of configNames) {
+    const file = path.join(target, name);
+    const doc = await readJson(file);
+    const entry = doc.mcpServers.stepfun;
+    entry.command = `/opt/${name}-node`;
+    entry.args = ["old-server.mjs", "--stale"];
+    entry.cwd = "/stale";
+    entry.metadata = { owner: "user" };
+    entry.env.STEPFUN_CUSTOM_FLAG = "not-for-summary";
+    entry.env.STEPFUN_API_KEY = "redact-me";
+    entry.env.STEPFUN_CANDIDATE_ID = "legacy";
+    doc.mcpServers.other = otherServer;
+    await writeJson(file, doc);
+  }
+  await writeJson(path.join(target, "sidecars", "stepfun_settings", "sidecar.json"), { command: "/opt/sidecar-node" });
+
+  const gate = "step-worker-slash-gate";
+  const hooksPath = path.join(target, "hooks.json");
+  const hooks = await readJson(hooksPath);
+  const group = hooks[gate].PreToolUse[0];
+  const before = { type: "command", command: "node before.mjs" };
+  const extra = { type: "command", command: "node user-hook.mjs" };
+  const extraGroup = { matcher: "other-tool", hooks: [extra] };
+  group.matcher = "outdated";
+  group.hooks = [
+    before,
+    { type: "command", command: '"/opt/hook node" ./hooks/slash-gate.mjs --stale', timeout: 23 },
+    extra
+  ];
+  hooks[gate].PreToolUse.push(extraGroup);
+  hooks[gate].PostToolUse = [extraGroup];
+  hooks["user-hooks"] = { PreToolUse: [extraGroup] };
+  await writeJson(hooksPath, hooks);
+
+  for (const options of [{}, { nodeBin: "/opt/override node" }]) {
+    const preview = await runPluginAction("upgrade", { target, ...options, dryRun: true }, context);
+    const upgraded = await runPluginAction("upgrade", { target, ...options }, context);
+    const hookCommand = options.nodeBin ? '"/opt/override node" ./hooks/slash-gate.mjs' : '"/opt/hook node" ./hooks/slash-gate.mjs';
+    for (const summary of [preview, upgraded]) {
+      assert.equal(summary.hookCommand, hookCommand);
+      assert.equal(summary.sidecarCommand, options.nodeBin ?? "/opt/sidecar-node");
+      assert.equal(summary.env.STEPFUN_CUSTOM_FLAG, undefined);
+      assert.equal(summary.env.STEPFUN_API_KEY, undefined);
+      assert.doesNotMatch(JSON.stringify(summary), /not-for-summary|redact-me|user-hook\.mjs/);
+    }
+    for (const name of configNames) {
+      const doc = await readJson(path.join(target, name));
+      const template = await readJson(path.join(candidateRoot, name));
+      const entry = doc.mcpServers.stepfun;
+      assert.deepEqual(entry.metadata, { owner: "user" });
+      assert.deepEqual(doc.mcpServers.other, otherServer);
+      assert.equal(entry.command, options.nodeBin ?? `/opt/${name}-node`);
+      assert.deepEqual(entry.args, template.mcpServers.stepfun.args);
+      assert.equal(entry.cwd, template.mcpServers.stepfun.cwd);
+      assert.equal(entry.env.STEPFUN_CUSTOM_FLAG, "not-for-summary");
+      assert.equal(entry.env.STEPFUN_CANDIDATE_ID, undefined);
+    }
+    const merged = await readJson(hooksPath);
+    const template = await readJson(path.join(candidateRoot, "hooks.json"));
+    assert.equal(merged[gate].PreToolUse[0].matcher, template[gate].PreToolUse[0].matcher);
+    assert.deepEqual(merged[gate].PreToolUse[0].hooks, [
+      before, { type: "command", command: hookCommand, timeout: 23 }, extra
+    ]);
+    assert.deepEqual(merged[gate].PreToolUse.slice(1), [extraGroup]);
+    assert.deepEqual(merged[gate].PostToolUse, [extraGroup]);
+    assert.deepEqual(merged["user-hooks"], hooks["user-hooks"]);
+    const status = await runPluginAction("status", { target }, context);
+    assert.equal(status.hookCommand, hookCommand);
+    assert.doesNotMatch(JSON.stringify(status), /not-for-summary|redact-me|before\.mjs|user-hook\.mjs/);
+  }
+});
+
 test("runPluginAction uninstall checks plugin.json identity, supports --dry-run and --if-present", async (t) => {
   const fakeHome = await makeTempDir(t, "uninstall-home-");
   const foreignDir = await makeTempDir(t, "foreign-dir-");
@@ -264,6 +449,9 @@ test("runPluginAction uninstall checks plugin.json identity, supports --dry-run 
     /plugin\.json name is not "antigravity-stepfun"/
   );
   assert.equal(await exists(foreignDir), true);
+  const forced = await runPluginAction("uninstall", { target: foreignDir, force: true }, { sourceRoot: candidateRoot });
+  assert.equal(forced.removed, true);
+  assert.equal(await exists(foreignDir), false);
 
   await runPluginAction("install", { models: "step-3.5-flash" }, { sourceRoot: candidateRoot, env: { HOME: fakeHome } });
   const target = path.join(fakeHome, ".gemini", "config", "plugins", "antigravity-stepfun");
@@ -288,7 +476,7 @@ test("runPluginAction uninstall checks plugin.json identity, supports --dry-run 
 
 test("node CLI scripts/manage-plugin.mjs install, upgrade, and uninstall work end-to-end with isolated HOME", async (t) => {
   const fakeHome = await makeTempDir(t, "node-cli-home-");
-  const env = { ...process.env, HOME: fakeHome };
+  const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
   const scriptPath = path.join(candidateRoot, "scripts", "manage-plugin.mjs");
 
   const helpRes = spawnSync(process.execPath, [scriptPath, "--help"], {
@@ -334,7 +522,7 @@ test("node CLI scripts/manage-plugin.mjs install, upgrade, and uninstall work en
 
 test("installed bundle supports self-upgrade via scripts/upgrade.mjs, status inspection, and quoted node paths", async (t) => {
   const fakeHome = await makeTempDir(t, "self-upgrade-home-");
-  const env = { ...process.env, HOME: fakeHome };
+  const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
   const installScript = path.join(candidateRoot, "scripts", "manage-plugin.mjs");
 
   const installRes = spawnSync(
@@ -376,4 +564,67 @@ test("installed bundle supports self-upgrade via scripts/upgrade.mjs, status ins
   assert.equal(upgraded.sidecarCommand, "/opt/node dir/bin/node");
   assert.equal(upgraded.env.STEPFUN_ALLOWED_ROOTS, "/tmp/root-a");
   assert.equal(upgraded.env.STEPFUN_MAX_CONCURRENCY, "6");
+});
+
+test("installed upgrade.mjs isolates workspace and custom self-upgrades from global unless redirected", async (t) => {
+  const root = await makeTempDir(t, "upgrade-isolation-");
+  const home = path.join(root, "home");
+  const workspace = path.join(root, "workspace");
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const context = { sourceRoot: candidateRoot, env };
+  const global = await runPluginAction("install", {}, context);
+  const local = await runPluginAction("install", { scope: "workspace", workspace }, context);
+  const custom = await runPluginAction("install", { target: path.join(root, "custom") }, context);
+  const globalConfig = path.join(global.target, "mcp_config.json");
+  const globalSentinel = path.join(global.target, "keep.txt");
+  const before = await readFile(globalConfig, "utf8");
+  await writeFile(globalSentinel, "global only");
+
+  const runUpgrade = (target, ...args) => spawnSync(
+    process.execPath,
+    [path.join(target, "scripts", "upgrade.mjs"), ...args],
+    { cwd: home, env, encoding: "utf8" }
+  );
+  for (const [installed, concurrency] of [[local, "7"], [custom, "8"]]) {
+    const result = runUpgrade(installed.target, "--concurrency", concurrency);
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.target, installed.target);
+    assert.equal(summary.scope, installed.scope);
+    assert.equal(summary.sourceDir, candidateRoot);
+    const config = JSON.parse(await readFile(path.join(installed.target, "mcp_config.json"), "utf8"));
+    assert.equal(config.mcpServers.stepfun.env.STEPFUN_MAX_CONCURRENCY, concurrency);
+    assert.equal(await readFile(globalConfig, "utf8"), before);
+    assert.equal(await readFile(globalSentinel, "utf8"), "global only");
+  }
+
+  const otherWorkspace = path.join(root, "other");
+  for (const [args, target] of [
+    [["--target", custom.target], custom.target],
+    [["--scope", "global"], global.target],
+    [["--scope", "workspace", "--workspace", otherWorkspace, "--install-if-missing"],
+      path.join(otherWorkspace, ".agents", "plugins", "antigravity-stepfun")]
+  ]) {
+    const result = runUpgrade(local.target, ...args, "--dry-run");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).target, target);
+  }
+  const conflict = runUpgrade(local.target, "--target", custom.target, "--scope", "global");
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /cannot be combined/);
+  const missingScope = runUpgrade(local.target, "--workspace", workspace);
+  assert.equal(missingScope.status, 1);
+  assert.match(missingScope.stderr, /requires --scope workspace/);
+
+  await writeJson(path.join(local.target, ".install-meta.json"), { pluginName: "other-plugin" });
+  const invalid = runUpgrade(local.target, "--dry-run");
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /\.install-meta\.json/);
+  assert.equal(await readFile(globalConfig, "utf8"), before);
+
+  const fromSource = spawnSync(process.execPath, [path.join(candidateRoot, "scripts", "upgrade.mjs"), "--dry-run"], {
+    cwd: root, env, encoding: "utf8"
+  });
+  assert.equal(fromSource.status, 0, fromSource.stderr);
+  assert.equal(JSON.parse(fromSource.stdout).target, global.target);
 });

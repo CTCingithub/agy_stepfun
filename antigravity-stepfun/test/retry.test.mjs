@@ -8,9 +8,10 @@ import { runCliProcess } from "../src/process.mjs";
 import { StepFunService } from "../src/service.mjs";
 import { candidateRoot, makeTempDir, startServer, toolResult } from "../test-utils/helpers.mjs";
 
-function config(enableRetry) {
+function config(enableRetry, defaultTimeoutMs = 120000) {
   return loadConfig({
     STEPFUN_ALLOWED_ROOTS: candidateRoot,
+    STEPFUN_DEFAULT_TIMEOUT_MS: String(defaultTimeoutMs),
     STEPFUN_ENABLE_RETRY: enableRetry ? "true" : "false",
     STEPFUN_LOG_LEVEL: "silent",
     STEPFUN_STEP_BIN: "injected"
@@ -87,6 +88,50 @@ for (const [tool, args] of [
     assert.equal(result.meta.attempts, 2);
     assert.equal(result.status, "ok");
     assert.equal(result.error, null);
+  });
+
+  test(`${tool} passes the remaining absolute-deadline time to a retry`, async () => {
+    const timeoutMs = tool === "stepfun_delegate" ? 1200 : 1000;
+    const requestArgs = tool === "stepfun_delegate" ? { ...args, timeoutMs } : args;
+    let now = 50_000;
+    const attemptTimeouts = [];
+    const service = new StepFunService(config(true, 1000), {
+      now: () => now,
+      runner: async ({ timeoutMs: attemptTimeout }) => {
+        attemptTimeouts.push(attemptTimeout);
+        if (attemptTimeouts.length === 1) {
+          now += 250;
+          throw transientStartError();
+        }
+        return {
+          stdout: Buffer.from(tool === "stepfun_status" ? '{"authenticated":true}' : '{"text":"recovered"}'),
+          stderrTruncated: false,
+          exitCode: 0
+        };
+      }
+    });
+    const result = await service.execute(tool, requestArgs, { requestId: 6 });
+    assert.equal(result.status, "ok");
+    assert.deepEqual(attemptTimeouts, [timeoutMs, timeoutMs - 250]);
+  });
+
+  test(`${tool} returns TIMEOUT instead of resetting an exhausted deadline`, async () => {
+    const timeoutMs = tool === "stepfun_delegate" ? 1200 : 1000;
+    const requestArgs = tool === "stepfun_delegate" ? { ...args, timeoutMs } : args;
+    let now = 50_000;
+    let calls = 0;
+    const service = new StepFunService(config(true, 1000), {
+      now: () => now,
+      runner: async () => {
+        calls += 1;
+        now += timeoutMs;
+        throw transientStartError();
+      }
+    });
+    const result = await service.execute(tool, requestArgs, { requestId: 7 });
+    assert.equal(calls, 1);
+    assert.equal(result.meta.attempts, 1);
+    assert.equal(result.error.code, "TIMEOUT");
   });
 
   test(`${tool} does not retry when disabled or after a started CLI fails`, async () => {

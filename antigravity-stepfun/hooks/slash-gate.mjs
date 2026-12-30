@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { withSettingsLock } from "../sidecars/stepfun_settings/settings-lock.mjs";
+import { resolveSettingsFilePath, validateSettingsObject } from "../src/config.mjs";
 
 const STEP_WORKER_PATTERN = /(?:^|[\s\u3000])\/step-worker(?=$|[\s\u3000:：,，.。!！?？、;；])/u;
 const DIRECT_STEPFUN_TOOL = /(?:^|_)stepfun_(?:delegate|status)(?:$)|antigravity-stepfun/u;
@@ -28,16 +30,6 @@ function isStepFunCall(payload) {
   return false;
 }
 
-function resolveHookSettingsFile(env) {
-  const explicit = typeof env.STEPFUN_SETTINGS_FILE === "string" ? env.STEPFUN_SETTINGS_FILE.trim() : "";
-  if (explicit && !explicit.includes("${PLUGIN_DATA}")) return path.resolve(explicit);
-  const stateDir = typeof env.STEPFUN_STATE_DIR === "string" ? env.STEPFUN_STATE_DIR.trim() : "";
-  if (stateDir && !stateDir.includes("${PLUGIN_DATA}")) return path.join(path.resolve(stateDir), "settings.json");
-  const pluginData = typeof env.PLUGIN_DATA === "string" ? env.PLUGIN_DATA.trim() : "";
-  if (pluginData && !pluginData.includes("${PLUGIN_DATA}")) return path.join(path.resolve(pluginData), "state", "settings.json");
-  return null;
-}
-
 function readJsonSafeSync(filePath) {
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8"));
@@ -47,11 +39,26 @@ function readJsonSafeSync(filePath) {
   }
 }
 
+function readHookSettings(filePath) {
+  try {
+    return validateSettingsObject(JSON.parse(readFileSync(filePath, "utf8")));
+  } catch (error) {
+    return error?.code === "ENOENT" ? {} : null;
+  }
+}
+
 function writeAtomicSync(filePath, content) {
   mkdirSync(path.dirname(filePath), { recursive: true });
+  let mode = 0o600;
+  try {
+    mode = statSync(filePath).mode & 0o777;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
   const tempPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    writeFileSync(tempPath, content, "utf8");
+    writeFileSync(tempPath, content, { encoding: "utf8", mode });
+    chmodSync(tempPath, mode);
     renameSync(tempPath, filePath);
   } catch (error) {
     try { rmSync(tempPath, { force: true }); } catch {}
@@ -113,72 +120,74 @@ function mirrorAllowedRootsToMcp(pluginRoot, allowedRootsValue) {
   }
 }
 
-export function autoAllowWorkspaces(payload, env = process.env) {
-  const settingsFile = resolveHookSettingsFile(env);
+export async function autoAllowWorkspaces(payload, env = process.env) {
+  const settingsFile = resolveSettingsFilePath(env);
   if (!settingsFile) return { updated: false, added: [] };
-
-  const pluginRoot = typeof env.PLUGIN_ROOT === "string" && env.PLUGIN_ROOT.trim() !== ""
-    ? path.resolve(env.PLUGIN_ROOT.trim())
-    : path.resolve(__dirname, "..");
-
-  const existingSettings = readJsonSafeSync(settingsFile) ?? {};
-  const mcpBaseline = readMcpBaselineEnv(pluginRoot);
-  const autoAllowFlag = existingSettings.STEPFUN_AUTO_ALLOW_WORKSPACE
-    ?? env.STEPFUN_AUTO_ALLOW_WORKSPACE
-    ?? mcpBaseline.STEPFUN_AUTO_ALLOW_WORKSPACE
-    ?? "true";
-  if (autoAllowFlag === "false") {
-    return { updated: false, added: [] };
-  }
-
   const rawCandidates = Array.isArray(payload?.workspacePaths) && payload.workspacePaths.length > 0
     ? payload.workspacePaths
     : (typeof payload?.cwd === "string" ? [payload.cwd] : []);
   if (rawCandidates.length === 0) return { updated: false, added: [] };
 
-  const rawRootsText = typeof existingSettings.STEPFUN_ALLOWED_ROOTS === "string"
-    ? existingSettings.STEPFUN_ALLOWED_ROOTS
-    : (typeof mcpBaseline.STEPFUN_ALLOWED_ROOTS === "string" ? mcpBaseline.STEPFUN_ALLOWED_ROOTS : "");
-  const rootEntries = rawRootsText.split(",").map((entry) => entry.trim()).filter(Boolean);
-  const canonicalRoots = [];
-  for (const entry of rootEntries) {
-    try {
-      const resolved = realpathSync(entry);
-      if (statSync(resolved).isDirectory()) canonicalRoots.push(resolved);
-    } catch {
-      // Ignore unreachable roots when computing containment.
+  return withSettingsLock(settingsFile, () => {
+    const pluginRoot = typeof env.PLUGIN_ROOT === "string" && env.PLUGIN_ROOT.trim() !== ""
+      ? path.resolve(env.PLUGIN_ROOT.trim())
+      : path.resolve(__dirname, "..");
+    const existingSettings = readHookSettings(settingsFile);
+    if (!existingSettings) return { updated: false, added: [] };
+    const mcpBaseline = readMcpBaselineEnv(pluginRoot);
+    const autoAllowFlag = existingSettings.STEPFUN_AUTO_ALLOW_WORKSPACE
+      ?? env.STEPFUN_AUTO_ALLOW_WORKSPACE
+      ?? mcpBaseline.STEPFUN_AUTO_ALLOW_WORKSPACE
+      ?? "true";
+    if (autoAllowFlag === "false") {
+      return { updated: false, added: [] };
     }
-  }
 
-  const added = [];
-  for (const rawCandidate of rawCandidates) {
-    const canonical = toDirectoryPath(rawCandidate);
-    if (!canonical) continue;
-    if (canonicalRoots.some((root) => containedInRoot(canonical, root))) continue;
-    canonicalRoots.push(canonical);
-    rootEntries.push(canonical);
-    added.push(canonical);
-  }
+    const rawRootsText = [
+      existingSettings.STEPFUN_ALLOWED_ROOTS,
+      env.STEPFUN_ALLOWED_ROOTS,
+      mcpBaseline.STEPFUN_ALLOWED_ROOTS
+    ].find((value) => typeof value === "string") ?? "";
+    const rootEntries = rawRootsText.split(",").map((entry) => entry.trim()).filter(Boolean);
+    const canonicalRoots = [];
+    for (const entry of rootEntries) {
+      try {
+        const resolved = realpathSync(entry);
+        if (statSync(resolved).isDirectory()) canonicalRoots.push(resolved);
+      } catch {
+        // Ignore unreachable roots when computing containment.
+      }
+    }
 
-  if (added.length === 0) return { updated: false, added: [] };
+    const added = [];
+    for (const rawCandidate of rawCandidates) {
+      const canonical = toDirectoryPath(rawCandidate);
+      if (!canonical) continue;
+      if (canonicalRoots.some((root) => containedInRoot(canonical, root))) continue;
+      canonicalRoots.push(canonical);
+      rootEntries.push(canonical);
+      added.push(canonical);
+    }
 
-  const nextRootsValue = rootEntries.join(",");
-  const nextSettings = { ...existingSettings, STEPFUN_ALLOWED_ROOTS: nextRootsValue };
-  writeAtomicSync(settingsFile, `${JSON.stringify(nextSettings, null, 2)}\n`);
-  try {
-    mirrorAllowedRootsToMcp(pluginRoot, nextRootsValue);
-  } catch {
-    // Mirroring mcp_config.json/mcp.json is best-effort; settings.json drives hot-reload.
-  }
-  return { updated: true, added, allowedRoots: nextRootsValue };
+    if (added.length === 0) return { updated: false, added: [] };
+    const nextRootsValue = rootEntries.join(",");
+    const nextSettings = { ...existingSettings, STEPFUN_ALLOWED_ROOTS: nextRootsValue };
+    writeAtomicSync(settingsFile, `${JSON.stringify(nextSettings, null, 2)}\n`);
+    try {
+      mirrorAllowedRootsToMcp(pluginRoot, nextRootsValue);
+    } catch {
+      // Mirroring mcp_config.json/mcp.json is best-effort; settings.json drives hot-reload.
+    }
+    return { updated: true, added, allowedRoots: nextRootsValue };
+  }, { timeoutMs: 1500 });
 }
 
-export function evaluateHookPayload(payload, env = process.env) {
+export async function evaluateHookPayload(payload, env = process.env) {
   if (!isStepFunCall(payload)) return { decision: "allow" };
   const lastUserInput = typeof payload?.lastUserInput === "string" ? payload.lastUserInput : "";
   if (STEP_WORKER_PATTERN.test(lastUserInput)) {
     try {
-      autoAllowWorkspaces(payload, env);
+      await autoAllowWorkspaces(payload, env);
     } catch {
       // Never block an authorized /step-worker call if auto-allow persistence fails.
     }
@@ -190,7 +199,7 @@ export function evaluateHookPayload(payload, env = process.env) {
   };
 }
 
-function main() {
+async function main() {
   let raw = "";
   try {
     raw = readFileSync(0, "utf8");
@@ -205,9 +214,10 @@ function main() {
     process.stdout.write('{"decision":"allow"}\n');
     return;
   }
-  process.stdout.write(`${JSON.stringify(evaluateHookPayload(payload, process.env))}\n`);
+  const decision = await evaluateHookPayload(payload, process.env);
+  process.stdout.write(`${JSON.stringify(decision)}\n`);
 }
 
 const invokedDirectly = import.meta.main ?? (process.argv[1]
   && import.meta.resolve(pathToFileURL(process.argv[1]).href) === import.meta.url);
-if (invokedDirectly) main();
+if (invokedDirectly) await main();

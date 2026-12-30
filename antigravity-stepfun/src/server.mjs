@@ -84,6 +84,8 @@ export function createMcp(options = {}) {
   const requestIdLimit = options.requestIdLimit ?? MAX_REQUEST_ID_LENGTH;
   const maxActiveCalls = options.maxActiveCalls ?? MAX_ACTIVE_CALLS;
   const outputHighWaterBytes = options.outputHighWaterBytes ?? MAX_INPUT_FRAME_BYTES;
+  const maxOutputQueueBytes = options.maxOutputQueueBytes ?? 4 * MAX_INPUT_FRAME_BYTES;
+  const maxDeferredInputBytes = options.maxDeferredInputBytes ?? frameLimit;
 
   const usesExplicitConfig = Boolean(options.config || options.configError);
   let settingsFile = null;
@@ -143,6 +145,8 @@ export function createMcp(options = {}) {
   let inputBuffer = Buffer.alloc(0);
   let discardingFrame = false;
   let inputPaused = false;
+  let deferredFrames = [];
+  let deferredInputBytes = 0;
   let writeBlocked = false;
   let outputEnded = false;
   let outputQueue = [];
@@ -182,13 +186,10 @@ export function createMcp(options = {}) {
 
   const updateInputPause = () => {
     if (closing) return;
-    const shouldPause = writeBlocked || queuedOutputBytes >= outputHighWaterBytes;
-    if (shouldPause && !inputPaused) {
-      inputPaused = true;
-      stdin.pause?.();
-    } else if (!shouldPause && inputPaused) {
-      inputPaused = false;
-      stdin.resume?.();
+    // Keep reading control frames and EOF while ordinary requests wait for stdout.
+    const wasPaused = inputPaused;
+    inputPaused = writeBlocked || queuedOutputBytes >= outputHighWaterBytes;
+    if (wasPaused && !inputPaused) {
       queueMicrotask(() => drainLines());
     }
   };
@@ -257,6 +258,10 @@ export function createMcp(options = {}) {
       }
       return;
     }
+    if (queuedOutputBytes + chunk.length > maxOutputQueueBytes) {
+      void close();
+      return;
+    }
     outputQueue.push(chunk);
     queuedOutputBytes += chunk.length;
     updateInputPause();
@@ -284,9 +289,63 @@ export function createMcp(options = {}) {
     void close();
   };
 
+  function handleCancellation(message) {
+    if (!isObject(message) || message.jsonrpc !== "2.0" || Object.hasOwn(message, "id")
+      || message.method !== "notifications/cancelled" || !isObject(message.params)) return false;
+    const { requestId } = message.params;
+    if ((typeof requestId !== "string" && typeof requestId !== "number")
+      || String(requestId).length > requestIdLimit) return true;
+    const key = String(requestId);
+    activeCalls.get(key)?.controller.abort();
+    for (const frame of deferredFrames) {
+      const id = frame.message?.id;
+      if (frame.message?.method === "tools/call" && (typeof id === "string" || typeof id === "number")
+        && String(id) === key) {
+        frame.cancelled = true;
+      }
+    }
+    return true;
+  }
+
+  function deferFrame(text) {
+    const bytes = Buffer.byteLength(text);
+    if (deferredInputBytes + bytes > maxDeferredInputBytes) {
+      void close();
+      return;
+    }
+    let message = null;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      // Report malformed frames in order when request dispatch resumes.
+    }
+    if (handleCancellation(message)) return;
+    deferredFrames.push({ message, bytes, cancelled: false });
+    deferredInputBytes += bytes;
+  }
+
+  function dispatchFrame({ message, cancelled }) {
+    if (message === null) rpcError(null, -32700, "Parse error.");
+    else void handleMessage(message, cancelled);
+  }
+
   function drainLines() {
     if (closing) return;
-    while (!closing && !inputPaused) {
+    if (!inputPaused && deferredFrames.length > 0) {
+      const batch = deferredFrames;
+      deferredFrames = [];
+      deferredInputBytes = 0;
+      for (const [index, frame] of batch.entries()) {
+        if (closing) return;
+        if (inputPaused) {
+          deferredFrames = batch.slice(index);
+          for (const pending of deferredFrames) deferredInputBytes += pending.bytes;
+          break;
+        }
+        dispatchFrame(frame);
+      }
+    }
+    while (!closing) {
       const newline = inputBuffer.indexOf(10);
       if (newline === -1) {
         if (discardingFrame) {
@@ -311,6 +370,10 @@ export function createMcp(options = {}) {
         rpcError(null, -32700, "Parse error: input frame exceeds the limit.");
         continue;
       }
+      if (inputPaused) {
+        deferFrame(line.toString("utf8"));
+        continue;
+      }
       void handleLine(line.toString("utf8"));
     }
     updateInputPause();
@@ -327,8 +390,8 @@ export function createMcp(options = {}) {
     await handleMessage(message);
   }
 
-  async function handleMessage(message) {
-    if (closing) return;
+  async function handleMessage(message, cancelled = false) {
+    if (closing || handleCancellation(message)) return;
     const hasId = isObject(message) && Object.hasOwn(message, "id");
     const id = hasId ? message.id : null;
     if (hasId && !validRequestId(id, requestIdLimit)) {
@@ -353,13 +416,6 @@ export function createMcp(options = {}) {
     }
 
     if (!hasId) {
-      if (message.method === "notifications/cancelled") {
-        const requestId = params.requestId;
-        if ((typeof requestId === "string" || typeof requestId === "number")
-          && String(requestId).length <= requestIdLimit) {
-          activeCalls.get(String(requestId))?.controller.abort();
-        }
-      }
       return;
     }
 
@@ -410,6 +466,7 @@ export function createMcp(options = {}) {
       : undefined;
 
     const controller = new AbortController();
+    if (cancelled) controller.abort();
     const entry = { tool: params.name, controller, promise: null };
     activeCalls.set(key, entry);
     entry.promise = (async () => {
@@ -490,6 +547,8 @@ export function createMcp(options = {}) {
     stdout.off?.("error", onStreamError);
     stdin.pause?.();
     inputBuffer = Buffer.alloc(0);
+    deferredFrames = [];
+    deferredInputBytes = 0;
     outputQueue = [];
     queuedOutputBytes = 0;
     for (const entry of activeCalls.values()) entry.controller.abort();

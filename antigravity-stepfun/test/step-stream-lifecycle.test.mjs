@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import test from "node:test";
+import { loadConfig } from "../src/config.mjs";
+import { runCliProcess } from "../src/process.mjs";
+import { StepFunService } from "../src/service.mjs";
+import { candidateRoot } from "../test-utils/helpers.mjs";
+
+const start = { type: "agent_start" };
+const settled = { type: "agent_settled" };
+const partial = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } };
+
+function streamingService(events, exitCode = 0) {
+  const output = events.map((event) => typeof event === "string" ? event : JSON.stringify(event)).join("\n");
+  return new StepFunService(loadConfig({ STEPFUN_ALLOWED_ROOTS: candidateRoot, STEPFUN_LOG_LEVEL: "silent" }), {
+    runner: (options) => runCliProcess({
+      ...options,
+      command: process.execPath,
+      argv: ["-e", `process.stdout.write(${JSON.stringify(output)}); process.exitCode = ${exitCode};`],
+      env: {}
+    })
+  });
+}
+
+function execute(service) {
+  return service.execute("stepfun_delegate", { prompt: "test", cwd: candidateRoot }, { requestId: "stream" });
+}
+
+test("a real CLI emitting 6000 nested arrays returns a safe error and the service stays usable", async () => {
+  const nested = `${"[".repeat(6000)}"hidden"${"]".repeat(6000)}`;
+  const answer = `{"type":"message_end","message":{"role":"assistant","content":["partial",${nested}]}}`;
+  const result = await execute(streamingService([{ type: "session" }, answer, settled]));
+  assert.equal(result.status, "error");
+  assert.equal(result.error.code, "PROTOCOL_PARSE_ERROR");
+  assert.equal(result.result, null);
+  assert.doesNotMatch(JSON.stringify(result), /partial|hidden/u);
+
+  const next = await execute(streamingService([start, partial, settled]));
+  assert.equal(next.result.text, "partial");
+});
+
+test("unexpected stdout parsing exceptions terminate the child and hide diagnostics", async (t) => {
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (line) => {
+    const event = parse(line);
+    if (event?.type === "message_end") {
+      Object.defineProperty(event.message, "content", {
+        get() { throw new RangeError("private parser diagnostic"); }
+      });
+    }
+    return event;
+  });
+
+  for (const ending of ["\n", ""]) {
+    const output = `${JSON.stringify(start)}\n${JSON.stringify(partial)}${ending}`;
+    const script = `process.stdout.write(${JSON.stringify(output)});`;
+    let closed = false;
+    await assert.rejects(runCliProcess({
+      command: process.execPath,
+      argv: ["-e", ending ? `${script} setTimeout(() => {}, 1000);` : script],
+      cwd: candidateRoot,
+      env: {},
+      timeoutMs: 3000,
+      maxOutputBytes: 4096,
+      maxStderrBytes: 4096,
+      foldStepStream: true,
+      spawnImpl(...args) {
+        const child = spawn(...args);
+        child.once("close", () => { closed = true; });
+        return child;
+      }
+    }), (error) => {
+      assert.equal(error.code, "PROTOCOL_PARSE_ERROR");
+      assert.doesNotMatch(error.stack, /RangeError|private parser diagnostic/u);
+      return true;
+    });
+    assert.equal(closed, true);
+  }
+});
+
+test("stream folding cannot hide a final failure behind earlier assistant text", async () => {
+  for (const [events, code] of [
+    [[start, partial, { type: "error", message: "fatal" }, settled], "CLI_EXIT_NONZERO"],
+    [[start, partial, settled, { type: "failed", message: "fatal" }], "CLI_EXIT_NONZERO"],
+    [[start, partial, { type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "fatal" } }, settled], "CLI_EXIT_NONZERO"],
+    [[start, { type: "failed", message: "token_expired" }, settled], "AUTH_REQUIRED"]
+  ]) {
+    for (const exitCode of [0, 1]) {
+      const result = await execute(streamingService(events, exitCode));
+      assert.equal(result.status, "error");
+      assert.equal(result.error.code, code);
+      assert.equal(result.meta.exitCode, exitCode);
+      assert.equal(JSON.stringify(result).includes("fatal"), false);
+    }
+  }
+});
+
+test("stream folding keeps a successful answer after a recovered intermediate error", async () => {
+  const final = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "recovered" }] } };
+  const result = await execute(streamingService([start, partial, { type: "error", message: "retry" }, final, settled]));
+  assert.equal(result.status, "ok");
+  assert.equal(result.result.text, "recovered");
+});

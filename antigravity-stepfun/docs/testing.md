@@ -25,9 +25,9 @@ npm run package:release
 
 - `npm run check`：契约检查、契约测试、`src/server.mjs`、`sidecars/stepfun_settings/server.mjs`、`scripts/manage-plugin.mjs`、`scripts/upgrade.mjs` 与 `scripts/package-release.mjs` 语法检查，以及 `examples/check.mjs` 静态检查。
 - `npm test`：运行 `test/*.test.mjs`（单元测试、重试策略、并发与队列控制、重叠写锁、协议与生命周期、斜杠门禁与模型/自动工作区放行、Settings Sidecar、插件生命周期管理、集成、打包入口测试）。
-- `npm run test:integration`：运行统一联调套件（契约、根测试、契约生命周期测试、SDK 互操作测试、静态检查、`examples/ab/probe.mjs .` 黑盒测试矩阵）。
+- `npm run test:integration`：运行统一联调套件（契约、根测试、契约生命周期测试、SDK 全套测试、静态检查、`examples/ab/probe.mjs .` 黑盒测试矩阵）。
 - `npm run bench`：fake CLI 延迟基准回归门禁（`sequentialP95Ms <= 2000`）。
-- `npm run package:release`：执行发布门禁并生成 `dist/` 归档与校验文件。
+- `npm run package:release`：执行发布门禁，检查 SDK 类型出口、归档必需文件及解压后的 MCP 与 Hook 入口，生成 `dist/` 归档与校验文件。
 
 ## 3. 静态检查覆盖
 
@@ -59,11 +59,17 @@ npm run package:release
 - 真实 `step auth check` 已登录（`status: "ready"`）与未登录（`status: "not_ready", reason: "credentials_not_configured"`）形状；`not_ready` 映射为 `AUTH_REQUIRED`，status 只返回安全白名单字段且不泄漏 `reason`。
 - `notifications/progress` 脱敏进度通知与仅限 `EAGAIN`/`ENOMEM` 的受限重试。
 - POSIX 进程组清理、stdout 超限、stderr 降级、超时、取消和 EOF。
+- 通用 JSON/JSONL 终态 `error` / `failed`、assistant 终止错误与认证错误映射、真实 Step 流中间错误恢复，以及超深嵌套的受控失败。
+- 请求级 config/childEnv 快照、排队与执行中热更新一致性、重试共享绝对 deadline。
+- Sidecar UI/API token 鉴权、loopback Host/Origin、boot 脚本转义、跨进程设置锁、文件权限、并发保存与回滚、刷新后默认模型保留，以及 MCP/Sidecar 共用认证状态判定。
+- 安装目标身份与路径重叠保护、符号链接别名、自升级隔离、保留自定义 MCP 与 Hook、发布包拒绝符号链接及本地状态文件。
+- Windows 盘符与 UNC 绝对路径校验、POSIX 路径语义、MCP stdout 队列上限及活动调用取消。
+- stdout 背压时优先处理取消与 EOF、延后请求上限；SDK 有界请求历史、stdin 背压保序、写队列上限、EPIPE 与关闭冲刷。
 - Desktop 原生 `mcp_config.json` 与 Agent Plugins Spec `mcp.json` 双入口均启动同一 `src/server.mjs`；发布归档检查两个入口。
 
 ### 尚未验证
 
-1. **macOS / Windows Desktop UI**：Linux 下 Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁已完成实测；macOS 与 Windows 下的 UI 渲染、安装启停和宿主审批范围待在目标系统验证。
+1. **Desktop UI 安全调整复验与 macOS / Windows UI**：v0.1.1 发布版曾在 Linux 下实测 **Step Worker Settings** 面板与 `/step-worker` 门禁；当前 Sidecar 鉴权与 Origin 校验调整后仍需重新实测宿主加载方式，macOS 与 Windows 下的 UI 渲染、安装启停和宿主审批范围也待在目标系统验证。
 2. **宿主内隔离 `full` profile**：本机已通过 MCP stdio 跑通真实 `step 0.1.8`（`step-5`）的 `status`、`read-only` 与临时 Git 仓库 `workspace-write` 端到端链路；隔离容器内的 `full` profile 仍待实测。
 3. **Windows 进程树**：只验证直接子进程信号，未验证所有后代清理。
 4. **额度与计费**：未测量实际扣减，不提供 Gemini 或 StepFun 节省比例。

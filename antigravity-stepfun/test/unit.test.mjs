@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, symlink, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { TOOLS } from "../contracts/index.mjs";
 import { delegateArgv, resolveModelThinking, statusArgv } from "../src/argv.mjs";
-import { buildChildEnv, DEFAULT_MAX_CONCURRENCY, loadConfig, MAX_CONCURRENCY_LIMIT } from "../src/config.mjs";
+import { buildChildEnv, DEFAULT_MAX_CONCURRENCY, loadConfig, loadEffectiveConfig, MAX_CONCURRENCY_LIMIT } from "../src/config.mjs";
 import { delegateText, parseCliOutput, redactText, statusPayload } from "../src/parser.mjs";
 import { pathsOverlap, resolveAllowedCwd } from "../src/paths.mjs";
 import { makeMeta, successResult, toMcpToolResult } from "../src/result.mjs";
@@ -350,6 +350,37 @@ test("configuration validates limits, STEPFUN_MAX_CONCURRENCY, and buildChildEnv
     FAKE_MODE: "json"
   });
   assert.equal(testEnv.FAKE_MODE, "json");
+});
+
+test("settings reject malformed known values instead of silently enabling defaults", async (t) => {
+  const dir = await makeTempDir(t, "settings-types-");
+  const file = path.join(dir, "settings.json");
+  await writeFile(file, JSON.stringify({ STEPFUN_AUTO_ALLOW_WORKSPACE: false }));
+  assert.throws(
+    () => loadEffectiveConfig({ STEPFUN_SETTINGS_FILE: file }),
+    (error) => error.code === "CONFIG_ERROR"
+  );
+});
+
+test("settings hot reload notices same-size atomic replacements with preserved mtime", async (t) => {
+  const dir = await makeTempDir(t, "settings-signature-");
+  const env = { STEPFUN_STATE_DIR: dir };
+  const file = path.join(dir, "settings.json");
+  const replacement = path.join(dir, "replacement.json");
+  await writeFile(file, JSON.stringify({ STEPFUN_DEFAULT_MODEL: "one" }));
+  const time = new Date("2026-01-01T00:00:00Z");
+  await utimes(file, time, time);
+  const initial = loadEffectiveConfig(env);
+  const previous = await stat(file);
+  await writeFile(replacement, JSON.stringify({ STEPFUN_DEFAULT_MODEL: "two" }));
+  await utimes(replacement, time, time);
+  await rename(replacement, file);
+  const current = await stat(file);
+  assert.equal(current.size, previous.size);
+  assert.equal(current.mtimeMs, previous.mtimeMs);
+  const updated = loadEffectiveConfig(env);
+  assert.equal(updated.config.defaultModel, "two");
+  assert.notEqual(updated.signature, initial.signature);
 });
 
 test("resolveAllowedCwd continues past invalid roots if a later valid root matches", async (t) => {

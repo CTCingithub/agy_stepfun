@@ -4,7 +4,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
+import { loadConfig } from "../src/config.mjs";
 import { DEFAULT_PROTOCOL_VERSION, PROTOCOL_VERSIONS, TOOLS } from "../src/contract.mjs";
+import { cancelledError } from "../src/errors.mjs";
+import { errorResult } from "../src/result.mjs";
 import { createMcp, MAX_INPUT_FRAME_BYTES } from "../src/server.mjs";
 import { StepFunService } from "../src/service.mjs";
 import { candidateRoot, fakeStep, makeTempDir, serverPath } from "../test-utils/helpers.mjs";
@@ -168,7 +171,7 @@ test("at most 20 delegate calls may be active simultaneously while stepfun_statu
   assert.equal(h.server.activeCount, 0);
 });
 
-test("stdout backpressure pauses and resumes stdin", async (t) => {
+test("stdout backpressure pauses and resumes normal requests", async (t) => {
   const stdin = new PassThrough();
   const callbacks = [];
   const received = [];
@@ -208,6 +211,203 @@ test("stdout backpressure pauses and resumes stdin", async (t) => {
   callbacks.shift()();
   await delay(20);
   assert.equal(server.inputPaused, false);
+});
+
+for (const action of ["cancel", "EOF"]) {
+  test(`stdout backpressure does not delay ${action} for active work`, { timeout: 4000 }, async (t) => {
+    const stdin = new PassThrough();
+    const callbacks = [];
+    const stdout = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, callback) { callbacks.push(callback); }
+    });
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const service = new StepFunService(loadConfig({ STEPFUN_ALLOWED_ROOTS: process.cwd() }), {
+      runner: ({ signal }) => new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(cancelledError()), { once: true });
+        markStarted(signal);
+      })
+    });
+    const server = createMcp({ stdin, stdout, service, stderr: new PassThrough() });
+    t.after(async () => {
+      const closing = server.close();
+      while (callbacks.length > 0) callbacks.shift()();
+      await closing;
+      stdin.destroy();
+      stdout.destroy();
+    });
+
+    stdin.write(`${JSON.stringify(rpc("active", "tools/call", {
+      name: "stepfun_delegate", arguments: { prompt: "wait", cwd: process.cwd() }
+    }))}\n`);
+    const signal = await started;
+    stdin.write(`${JSON.stringify(rpc("blocked", "ping"))}\n`);
+    assert.equal(server.inputPaused, true);
+    if (action === "cancel") {
+      stdin.write(`${JSON.stringify(rpc("deferred", "ping"))}\n`);
+      stdin.write('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active"}}\n');
+    } else {
+      stdin.end();
+    }
+    const deadline = Date.now() + 500;
+    while (!signal.aborted && Date.now() < deadline) await delay(5);
+    assert.equal(signal.aborted, true);
+    if (action === "cancel") stdin.end();
+    while (callbacks.length > 0) callbacks.shift()();
+    await server.closed;
+    assert.equal(server.activeCount, 0);
+  });
+}
+
+test("cancellation overtakes deferred calls and prevents them from starting", async (t) => {
+  const stdin = new PassThrough();
+  const callbacks = [];
+  const replies = [];
+  const stdout = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      replies.push(JSON.parse(chunk.toString("utf8")));
+      callbacks.push(callback);
+    }
+  });
+  let attempts = 0;
+  const service = new StepFunService(loadConfig({ STEPFUN_ALLOWED_ROOTS: process.cwd() }), {
+    runner: async () => {
+      attempts += 1;
+      return { stdout: Buffer.from('{"text":"unexpected"}'), stderrTruncated: false, exitCode: 0 };
+    }
+  });
+  const server = createMcp({ stdin, stdout, service, stderr: new PassThrough(), endStdout: false });
+  t.after(async () => {
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+  });
+  stdin.write(`${JSON.stringify(rpc("blocked", "ping"))}\n`);
+  stdin.write(`${JSON.stringify(rpc("later", "tools/call", {
+    name: "stepfun_delegate", arguments: { prompt: "wait", cwd: process.cwd() }
+  }))}\n`);
+  stdin.write('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"later"}}\n');
+  assert.equal(server.activeCount, 0);
+  const deadline = Date.now() + 1000;
+  while (replies.length < 2 && Date.now() < deadline) {
+    if (callbacks.length > 0) callbacks.shift()();
+    await delay(5);
+  }
+  assert.equal(attempts, 0);
+  assert.equal(replies[1].result.structuredContent.error.code, "CANCELLED");
+  assert.equal(replies[1].result.structuredContent.meta.attempts, 0);
+});
+
+test("blocked stdout cannot accumulate an unbounded backlog of new requests", async (t) => {
+  const stdin = new PassThrough();
+  const stdout = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) { setImmediate(callback); }
+  });
+  const server = createMcp({
+    stdin, stdout, stderr: new PassThrough(), maxDeferredInputBytes: 128
+  });
+  t.after(async () => {
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+  });
+  stdin.write(`${JSON.stringify(rpc("first", "ping"))}\n`);
+  stdin.write(`${JSON.stringify(rpc("x".repeat(129), "ping"))}\n`);
+  await server.closed;
+  assert.equal(server.activeCount, 0);
+});
+
+test("stdout output queue closes the connection at its hard limit", async (t) => {
+  const stdin = new PassThrough();
+  const callbacks = [];
+  const stdout = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) {
+      callbacks.push(callback);
+    }
+  });
+  const server = createMcp({
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    env: { STEPFUN_LOG_LEVEL: "silent" },
+    endStdout: false,
+    outputHighWaterBytes: 1,
+    maxOutputQueueBytes: 256
+  });
+  t.after(async () => {
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+  });
+
+  for (let index = 0; index < 20; index += 1) {
+    await server.handleMessage(rpc(`queued-${index}`, "ping"));
+  }
+  assert.equal(server.closing, true);
+  assert.equal(server.queuedOutputBytes, 0);
+  assert.ok(callbacks.length > 0);
+  callbacks.shift()();
+  await server.closed;
+});
+
+test("output queue overflow cancels active work and ends stdout", async (t) => {
+  const stdin = new PassThrough();
+  const callbacks = [];
+  const stdout = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) {
+      callbacks.push(callback);
+    }
+  });
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  let aborted = false;
+  const service = {
+    execute(tool, _args, { requestId, signal }) {
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          aborted = true;
+          resolve(errorResult({ tool, requestId, error: cancelledError() }));
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+        markStarted();
+      });
+    }
+  };
+  const server = createMcp({
+    stdin,
+    stdout,
+    stderr: new PassThrough(),
+    service,
+    env: { STEPFUN_LOG_LEVEL: "silent" },
+    outputHighWaterBytes: 1,
+    maxOutputQueueBytes: 256
+  });
+  t.after(async () => {
+    while (callbacks.length > 0) callbacks.shift()();
+    await server.close();
+    stdin.destroy();
+    stdout.destroy();
+  });
+
+  await server.handleMessage(rpc("active", "tools/call", {
+    name: "stepfun_delegate",
+    arguments: { prompt: "wait", cwd: process.cwd() }
+  }));
+  await started;
+  for (let index = 0; index < 20; index += 1) {
+    await server.handleMessage(rpc(`overflow-${index}`, "ping"));
+  }
+  assert.equal(server.closing, true);
+  assert.equal(aborted, true);
+  while (callbacks.length > 0) callbacks.shift()();
+  await server.closed;
+  assert.equal(stdout.writableEnded, true);
 });
 
 test("SIGTERM shuts down the stdio server cleanly after cancelling child", async (t) => {

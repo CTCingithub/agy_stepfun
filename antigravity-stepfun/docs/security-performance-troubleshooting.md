@@ -8,11 +8,18 @@
 
 - 只有用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；`PreToolUse` 门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径。门禁不是 OS 沙箱。
 - Gemini 从 `STEPFUN_ALLOWED_MODELS` 选择基础模型，并设置 canonical `effort`；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名。
-- 委派 `cwd` 必须是绝对目录，并经 `realpath` 解析后位于 `STEPFUN_ALLOWED_ROOTS` 内。
+- 委派 `cwd` 必须是当前平台的绝对目录（Windows 支持盘符与 UNC），并经 `realpath` 解析后位于 `STEPFUN_ALLOWED_ROOTS` 内。
 - 白名单按路径段比较；`/allowed-evil` 不属于 `/allowed`。符号链接逃逸会被拒绝。
 - CLI 使用参数数组启动，`shell: false`，`stdio: ["ignore", "pipe", "pipe"]`，提示词位于 `--` 之后，不做 shell 拼接。
 - 未配置白名单时委派失败，不隐式放开当前目录。
 - 写权限 profile（`workspace-write`、`full`）在路径存在包含关系（同目录或父子目录）时自动串行加锁。
+
+### Settings Sidecar 与配置摘要
+
+- 配置宿主 token 后，Sidecar UI 与 API 均要求 query token 或 `X-Sidecar-Token`；按优先级取第一个非空 token，空别名不会关闭有效鉴权。未授权响应不会包含真实 token。
+- Sidecar 仅接受 loopback Host 与同源 Origin，不使用通配符 CORS；boot 数据经过脚本转义并禁止 Referer 泄漏。
+- Sidecar 与 Hook 共用状态目录和跨进程设置锁。新文件默认 `0600`，已有文件保留权限；保存与重置串行执行，多文件写入失败时逆序回滚。自动信任保留已有工作区，不覆盖损坏或类型错误的设置文件。
+- `manage-plugin` 的安装、升级和状态摘要仅输出公开配置白名单，自定义或凭据类环境变量不会进入摘要。
 
 ### Profile 与审批
 
@@ -26,9 +33,9 @@
 
 ### 数据与凭据
 
-- status 使用严格字段白名单（`authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置模型白名单时的只读 `allowedModels`、`defaultModel` 和具体配置时的 `defaultEffort` — 为 `auto` 时省略）；未知账号、邮箱、令牌、`reason` 和未来字段直接丢弃。
+- MCP 与 Sidecar 共用 status 严格字段白名单（`authenticated`、`loggedIn`、`isAuthenticated`、`provider`、`authType`、`status`，以及配置模型白名单时的只读 `allowedModels`、`defaultModel` 和具体配置时的 `defaultEffort` — 为 `auto` 时省略）；未知账号、邮箱、令牌、`reason` 和未来字段直接丢弃。只有明确 ready 状态或认证布尔值为 true 才能显示已认证，负向信号优先于包装层内的 ready。
 - `status: "not_ready"`、已知未登录状态或认证原因映射为 `AUTH_REQUIRED`；status 不刷新凭据，也不证明模型、额度或计费通道可用。
-- 真实 Step Code JSONL 以 `agent_settled` 或非重试 `agent_end` 收尾；流式解析实时折叠中间 `thinking` / `toolCall` / `tool_execution_*` 事件并只提取最终 assistant 文本，避免大工具输出触发误杀。
+- 真实 Step Code JSONL 以 `agent_settled` 或非重试 `agent_end` 收尾；流式解析实时折叠中间 `thinking` / `toolCall` / `tool_execution_*` 事件并只提取最终 assistant 文本，避免大工具输出触发误杀。通用终态 `error` / `failed` 返回失败，明确认证失败映射为 `AUTH_REQUIRED`。
 - 委派失败时，仅对受控 stderr 尾部做固定枚举分类（如 `auth_required` 映射为 `AUTH_REQUIRED`，`rate_limited` / `model_not_found` / `network_error` 写入脱敏 `details.hint`），绝不把原始 stderr 文本放入 Result 或日志。
 - 日志同时写入 MCP 进程 `stderr` 与 `${PLUGIN_DATA}/logs/step-worker.log`（达到 2 MiB 自动轮转为 `.1`，可在 **Step Worker Settings** 面板高级选项中查看路径并一键清理）；只保留 requestId、tool、错误码、耗时、attempts、退出码和截断标志，绝不记录提示词、完整 stdout/stderr、路径或账号信息。
 - 进度通知（`notifications/progress`）仅发送脱敏后的阶段提示、安全事件名或运行秒数，绝不含提示词、文件路径或 CLI 响应文本。
@@ -50,8 +57,11 @@
 | 单连接活动请求上限 | `stepfun_delegate` 最多 20 个并发；`stepfun_status` 独立预留最多 4 个并发不受饱和阻断 |
 | stdout 默认上限 | 1048576 字节（流式 Step JSONL 针对折叠后的终态与最新 assistant 消息生效）；可配置范围 1–67108864 |
 | stderr 默认上限 | 65536 字节；可配置范围 1–16777216 |
+| MCP stdout 排队上限 | 4 MiB；客户端持续不读取时关闭连接并取消活动调用，避免内存无限增长 |
+| 背压期间延后请求 | 默认最多 1 MiB；继续接收取消和 EOF，不启动已取消的延后请求 |
 | 终止升级 | SIGTERM 后 2000ms 仍未退出则 SIGKILL |
-| 自动重试 | 默认关闭；启用后最多 2 次，且仅限明确启动前 EAGAIN/ENOMEM |
+| 自动重试 | 默认关闭；启用后最多 2 次，且仅限明确启动前 EAGAIN/ENOMEM；所有尝试共享请求绝对 deadline |
+| 配置热更新 | 每个请求固定 config/childEnv 快照；更新只影响后续新请求，排队任务不混用新旧配置 |
 
 这些是接受/拒绝边界，不是性能实测值。调高并发上限或输出上限会增加本机 CPU/内存压力，应按硬件与任务需要设置。
 
@@ -71,8 +81,8 @@
 
 | 错误码 | 含义与首要处理 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 参数空白、类型/范围错误、未知字段、非法 effort/thinking、白名单外模型、参数模型 `:high` 或 full 缺少 allow；修正请求 |
-| `CONFIG_ERROR` | 环境变量非法（含 `STEPFUN_MAX_CONCURRENCY`、`STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` 和 env 模型 `:high`）、白名单根目录无效或默认超时超过上限；修正配置 |
+| `INVALID_ARGUMENT` | 参数空白、类型/范围错误、未知字段、非法 effort/thinking、模型不在白名单或 full 缺少 allow；修正请求 |
+| `CONFIG_ERROR` | 环境变量或设置文件非法（含 `STEPFUN_MAX_CONCURRENCY`、`STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` 冲突）、白名单根目录无效或默认超时超过上限；修正配置 |
 | `PATH_NOT_ALLOWED` | 未配置白名单、目录不存在或不在白名单；检查 realpath |
 | `CLI_NOT_FOUND` | 找不到 `step`；检查安装路径或显式配置绝对 `STEPFUN_STEP_BIN` |
 | `CLI_START_FAILED` | CLI 未能启动；查看 `details.causeCode`，不要盲目重试 |

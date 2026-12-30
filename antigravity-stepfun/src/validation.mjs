@@ -1,3 +1,4 @@
+import path from "node:path";
 import { THINKING_LEVELS } from "./contract.mjs";
 import { resolveModelThinking } from "./argv.mjs";
 import { ServiceError } from "./errors.mjs";
@@ -24,7 +25,7 @@ function requireNonBlank(value, field, maxLength = Number.MAX_SAFE_INTEGER) {
   if (!/\S/u.test(value)) throw invalid(`${field} must contain a non-whitespace character.`);
 }
 
-export function validateToolArguments(tool, value, config) {
+export function validateToolArguments(tool, value, config, platform = process.platform) {
   const args = value === undefined ? {} : value;
   if (!isObject(args)) throw invalid("Tool arguments must be an object.");
 
@@ -42,7 +43,8 @@ export function validateToolArguments(tool, value, config) {
   if (!Object.hasOwn(args, "cwd")) throw invalid("cwd is required.");
   requireNonBlank(args.prompt, "prompt", 32000);
   requireNonBlank(args.cwd, "cwd");
-  if (!args.cwd.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(args.cwd)) {
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  if (!pathApi.isAbsolute(args.cwd)) {
     throw invalid("cwd must be an absolute path.");
   }
 

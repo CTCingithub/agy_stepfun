@@ -1,33 +1,12 @@
 import { buildChildEnv } from "./config.mjs";
-import { STATUS_BOOLEAN_FIELDS, STATUS_STRING_FIELDS } from "./contract.mjs";
 import { ServiceError, cancelledError } from "./errors.mjs";
 import { delegateArgv, statusArgv } from "./argv.mjs";
-import { delegateText, parseCliOutput, redactText, statusPayload } from "./parser.mjs";
+import { delegateText, parseCliOutput, statusPayload } from "./parser.mjs";
 import { pathsOverlap, resolveAllowedCwd } from "./paths.mjs";
 import { runCliProcess } from "./process.mjs";
 import { errorResult, makeMeta, successResult } from "./result.mjs";
+import { authCheckFailed, authRequired, requiresAuth, safeStatus } from "./status.mjs";
 import { isObject, validateToolArguments } from "./validation.mjs";
-
-const NOT_READY_STATUSES = new Set([
-  "not_ready",
-  "unauthenticated",
-  "logged_out",
-  "logged-out",
-  "login_required",
-  "auth_required",
-  "authentication_required",
-  "expired"
-]);
-
-const READY_STATUSES = new Set(["ready", "authenticated", "ok", "success", "logged_in", "logged-in"]);
-
-const AUTH_REQUIRED_REASONS = new Set([
-  "credentials_not_configured",
-  "not_logged_in",
-  "token_expired",
-  "unauthenticated",
-  "auth_required"
-]);
 
 const SAFE_PROGRESS_EVENTS = new Set([
   "agent_start",
@@ -38,56 +17,8 @@ const SAFE_PROGRESS_EVENTS = new Set([
   "agent_settled"
 ]);
 
-function authRequired() {
-  return new ServiceError("AUTH_REQUIRED", "StepFun authentication is required.");
-}
-
-function authCheckFailed(cause) {
-  return new ServiceError("AUTH_CHECK_FAILED", "The StepFun authentication check failed.", { cause });
-}
-
 function timeoutError() {
   return new ServiceError("TIMEOUT", "The StepFun CLI exceeded its deadline.");
-}
-
-function safeStatus(value) {
-  if (!isObject(value)) throw authCheckFailed();
-  for (const field of STATUS_BOOLEAN_FIELDS) {
-    if (Object.hasOwn(value, field) && typeof value[field] !== "boolean") throw authCheckFailed();
-  }
-  for (const field of STATUS_STRING_FIELDS) {
-    if (!Object.hasOwn(value, field)) continue;
-    const fieldValue = value[field];
-    if (typeof fieldValue !== "string"
-      || fieldValue.trim().length === 0
-      || fieldValue.length > 128
-      || /[\u0000-\u001f\u007f]/u.test(fieldValue)
-      || redactText(fieldValue) !== fieldValue) {
-      throw authCheckFailed();
-    }
-  }
-  if (typeof value.status === "string") {
-    const normalized = value.status.toLowerCase();
-    if (!READY_STATUSES.has(normalized) && !NOT_READY_STATUSES.has(normalized)) throw authCheckFailed();
-  }
-
-  const result = {};
-  for (const field of STATUS_BOOLEAN_FIELDS) {
-    if (typeof value[field] === "boolean") result[field] = value[field];
-  }
-  for (const field of STATUS_STRING_FIELDS) {
-    if (typeof value[field] === "string") result[field] = value[field];
-  }
-  if (Object.keys(result).length === 0) throw authCheckFailed();
-  return result;
-}
-
-function requiresAuth(value) {
-  if (!isObject(value)) return false;
-  if (STATUS_BOOLEAN_FIELDS.some((field) => value[field] === false)) return true;
-  if (typeof value.status === "string" && NOT_READY_STATUSES.has(value.status.toLowerCase())) return true;
-  if (typeof value.reason === "string" && AUTH_REQUIRED_REASONS.has(value.reason.toLowerCase())) return true;
-  return false;
 }
 
 function awaitWithSignalAndDeadline(promise, signal, deadlineMs, now, onCancelOrTimeout) {
@@ -182,6 +113,8 @@ export class StepFunService {
   }
 
   async execute(tool, args, { requestId, signal, onProgress } = {}) {
+    const config = this.config;
+    const childEnv = this.childEnv;
     const startedAt = this.now();
     let attempts = 0;
     let exitCode = null;
@@ -202,14 +135,13 @@ export class StepFunService {
 
     try {
       if (this.configError) throw this.configError;
-      const config = this.config;
       const input = validateToolArguments(tool, args, config);
+      const deadlineMs = startedAt + (tool === "stepfun_delegate" ? input.timeoutMs : config.defaultTimeoutMs);
       let cwd = process.cwd();
       let timeoutMs = config.defaultTimeoutMs;
       let onStdoutLine;
 
       if (tool === "stepfun_delegate") {
-        const deadlineMs = startedAt + input.timeoutMs;
         cwd = await resolveAllowedCwd(input.cwd, config.allowedRoots);
 
         const needsWriteLock = input.profile !== "read-only";
@@ -251,10 +183,10 @@ export class StepFunService {
       const raw = await this.invoke(tool, input, cwd, timeoutMs, signal, (attempt) => {
         attempts = attempt;
         if (attempt === 1) emitProgress("started");
-      }, onStdoutLine);
+      }, onStdoutLine, { config, childEnv, deadlineMs });
       exitCode = raw.exitCode;
       const result = tool === "stepfun_status"
-        ? this.statusResult(raw)
+        ? this.statusResult(raw, config)
         : { text: delegateText(parseCliOutput(raw.stdout)) };
       return successResult({
         tool,
@@ -292,8 +224,10 @@ export class StepFunService {
     }
   }
 
-  async invoke(tool, input, cwd, timeoutMs, signal, onAttempt, onStdoutLine) {
-    const config = this.config;
+  async invoke(tool, input, cwd, timeoutMs, signal, onAttempt, onStdoutLine, request = {}) {
+    const config = request.config ?? this.config;
+    const childEnv = request.childEnv ?? this.childEnv;
+    const deadlineMs = request.deadlineMs ?? this.now() + timeoutMs;
     const argv = tool === "stepfun_status" ? statusArgv() : delegateArgv(input);
     const retryableKind = tool === "stepfun_status" || input.profile === "read-only";
     const maxAttempts = config.enableRetry && retryableKind ? 2 : 1;
@@ -301,6 +235,8 @@ export class StepFunService {
 
     while (attempt < maxAttempts) {
       if (signal?.aborted) throw cancelledError();
+      const remainingMs = deadlineMs - this.now();
+      if (remainingMs <= 0) throw timeoutError();
       attempt += 1;
       onAttempt?.(attempt);
       try {
@@ -308,8 +244,8 @@ export class StepFunService {
           command: config.stepBin,
           argv,
           cwd,
-          env: this.childEnv,
-          timeoutMs,
+          env: childEnv,
+          timeoutMs: remainingMs,
           maxOutputBytes: config.maxOutputBytes,
           maxStderrBytes: config.maxStderrBytes,
           signal,
@@ -329,15 +265,15 @@ export class StepFunService {
     throw new ServiceError("CLI_START_FAILED", "The StepFun CLI could not be started.");
   }
 
-  statusResult(raw) {
+  statusResult(raw, config = this.config) {
     const parsed = parseCliOutput(raw.stdout);
     const payload = statusPayload(parsed);
     if (requiresAuth(payload)) throw authRequired();
     const result = safeStatus(payload);
-    if (Array.isArray(this.config?.allowedModels) && this.config.allowedModels.length > 0) {
-      result.allowedModels = [...this.config.allowedModels];
-      if (this.config.defaultModel) result.defaultModel = this.config.defaultModel;
-      if (this.config.defaultEffort) result.defaultEffort = this.config.defaultEffort;
+    if (Array.isArray(config?.allowedModels) && config.allowedModels.length > 0) {
+      result.allowedModels = [...config.allowedModels];
+      if (config.defaultModel) result.defaultModel = config.defaultModel;
+      if (config.defaultEffort) result.defaultEffort = config.defaultEffort;
     }
     return result;
   }
@@ -348,7 +284,8 @@ export class StepFunService {
       const parsed = parseCliOutput(error.cliOutput ?? Buffer.alloc(0));
       const payload = statusPayload(parsed);
       if (requiresAuth(payload)) return authRequired();
-    } catch {
+    } catch (innerError) {
+      if (innerError?.code === "AUTH_REQUIRED") return authRequired();
       // Non-zero authentication checks without a known logged-out shape are check failures.
     }
     return authCheckFailed(error);

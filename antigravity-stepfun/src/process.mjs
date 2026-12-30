@@ -305,7 +305,7 @@ export function runCliProcess({
       if (terminationRequested) return;
       terminationRequested = true;
       terminateAt = Date.now();
-      sendSignal("SIGTERM");
+      if (!childClosed) sendSignal("SIGTERM");
       killTimer = setTimeout(() => {
         sendKill();
         finishTerminated();
@@ -314,7 +314,16 @@ export function runCliProcess({
 
     const onAbort = () => requestTermination(cancelledError());
 
-    child.stdout?.on("data", (chunk) => {
+    const guardStdout = (callback) => (...args) => {
+      if (settled || terminationRequested) return;
+      try {
+        callback(...args);
+      } catch (error) {
+        requestTermination(error instanceof ServiceError ? error : new ServiceError("PROTOCOL_PARSE_ERROR"));
+      }
+    };
+
+    const onStdoutData = guardStdout((chunk) => {
       if (stdoutOverflow) return;
       rawStdoutBytes += chunk.length;
       if (stepStreamActive && rawStdoutBytes > maxRawStreamBytes) {
@@ -388,6 +397,21 @@ export function runCliProcess({
       }
     });
 
+    const flushStdout = guardStdout(() => {
+      const flushed = stdoutDecoder.end();
+      if (flushed.length > 0) lineRemainder += flushed;
+      if (lineRemainder.length > 0) {
+        const finalLine = lineRemainder.endsWith("\r") ? lineRemainder.slice(0, -1) : lineRemainder;
+        lineRemainder = "";
+        if (finalLine.trim().length > 0) {
+          if (onStdoutLine) emitLine(finalLine);
+          if (stepStreamActive && !stdoutOverflow) recordFoldedLine(finalLine);
+        }
+      }
+    });
+
+    child.stdout?.on("data", onStdoutData);
+
     child.stderr?.on("data", (chunk) => {
       if (chunk.length > 0) {
         const combined = stderrTail.length === 0 ? chunk : Buffer.concat([stderrTail, chunk]);
@@ -428,22 +452,10 @@ export function runCliProcess({
 
     child.once("close", (code, signalName) => {
       childClosed = true;
+      flushStdout();
       if (terminationRequested) {
         finishTerminated();
         return;
-      }
-      const flushed = stdoutDecoder.end();
-      if (flushed.length > 0) lineRemainder += flushed;
-      if (lineRemainder.length > 0) {
-        const finalLine = lineRemainder.endsWith("\r") ? lineRemainder.slice(0, -1) : lineRemainder;
-        lineRemainder = "";
-        if (finalLine.trim().length > 0) {
-          if (onStdoutLine) emitLine(finalLine);
-          if (stepStreamActive && !stdoutOverflow) {
-            recordFoldedLine(finalLine);
-            if (stdoutOverflow) return;
-          }
-        }
       }
       if (code === 0) {
         finish(null, {

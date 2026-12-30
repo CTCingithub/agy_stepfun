@@ -1,10 +1,15 @@
+import { closeSync, existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { TOOLS } from "../../../contracts/index.mjs";
 
 const scenario = process.env.FAKE_SCENARIO ?? "normal";
+const backpressureDir = process.env.FAKE_BACKPRESSURE_DIR;
+const stdinEvents = [];
 const cancelled = new Set();
 const cancellationWaiters = new Map();
 let statusCalls = 0;
+let toolArrival = 0;
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -87,6 +92,14 @@ function respondTool(message, structuredContent, isError) {
 function handleToolCall(message) {
   const { name, arguments: args = {} } = message.params;
   const requestId = String(message.id);
+  const arrival = toolArrival++;
+
+  if (scenario === "stdin-error") {
+    process.stdin.pause();
+    closeSync(0);
+    setInterval(() => {}, 1_000);
+    return;
+  }
 
   if (scenario === "rpc-error") {
     send({
@@ -122,6 +135,9 @@ function handleToolCall(message) {
   }
 
   const result = makeResult(name, requestId, args);
+  if (scenario === "backpressure-order" && name === "stepfun_delegate") {
+    result.result.text = `${arrival}:${args.prompt}`;
+  }
   if (scenario === "text-mismatch") {
     const textResult = { ...result, requestId: "different-text-result" };
     send({
@@ -181,6 +197,15 @@ function handleRequest(message) {
           serverInfo: { name: "antigravity-stepfun", version: "0.1.1" }
         }
       });
+      if (backpressureDir) {
+        process.stdin.pause();
+        const resumePath = join(backpressureDir, "resume");
+        const timer = setInterval(() => {
+          if (!existsSync(resumePath)) return;
+          clearInterval(timer);
+          process.stdin.resume();
+        }, 5);
+      }
     }
     return;
   }
@@ -197,6 +222,7 @@ function handleRequest(message) {
   }
 
   if (message.method === "tools/call") {
+    if (scenario === "backpressure-close") return;
     handleToolCall(message);
     return;
   }
@@ -211,13 +237,19 @@ function handleRequest(message) {
 const readline = createInterface({ input: process.stdin, crlfDelay: Infinity });
 readline.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.method === "notifications/initialized") return;
+  if (backpressureDir && message.method !== "initialize") {
+    stdinEvents.push([message.method, message.id ?? message.params.requestId]);
+  }
   if (message.method === "notifications/cancelled") {
     const requestId = String(message.params.requestId);
     cancelled.add(requestId);
     cancellationWaiters.get(requestId)?.();
     return;
   }
-  if (message.method === "notifications/initialized") return;
   if (Object.hasOwn(message, "id")) handleRequest(message);
 });
-readline.on("close", () => process.exit(0));
+readline.on("close", () => {
+  if (backpressureDir) writeFileSync(join(backpressureDir, "trace.json"), JSON.stringify(stdinEvents));
+  if (scenario !== "stdin-error") process.exit(0);
+});

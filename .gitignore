@@ -7,4 +7,8 @@ antigravity-stepfun/.release-*/
 .env
 .env.*
 stepfun.env
+settings.local.json
+settings.local.json.lock/
+settings.json.lock/
+*.json.tmp-*
 !*.env.example

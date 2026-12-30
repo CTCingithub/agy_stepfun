@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,11 +12,13 @@ import {
   buildChildEnv,
   loadConfig,
   readSettingsOverrides,
-  resolveLogFilePath
+  resolveLogFilePath,
+  resolveSettingsFilePath
 } from "../../src/config.mjs";
-import { STATUS_BOOLEAN_FIELDS, STATUS_STRING_FIELDS } from "../../src/contract.mjs";
-import { parseCliOutput, redactText, statusPayload } from "../../src/parser.mjs";
+import { parseCliOutput, statusPayload } from "../../src/parser.mjs";
 import { runCliProcess } from "../../src/process.mjs";
+import { requiresAuth, safeStatus } from "../../src/status.mjs";
+import { withSettingsLock } from "./settings-lock.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIND_HOST = "127.0.0.1";
@@ -60,23 +62,51 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost"]);
+
+function isTrustedHost(hostHeader, port) {
+  if (typeof hostHeader !== "string") return false;
+  const match = /^(127\.0\.0\.1|localhost)(?::(\d+))?$/iu.exec(hostHeader);
+  if (!match) return false;
+  const hostPort = match[2] === undefined ? 80 : Number(match[2]);
+  return Number.isInteger(hostPort) && hostPort === port;
+}
+
+function isTrustedOrigin(origin, port) {
+  if (typeof origin !== "string") return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === "http:"
+      && LOOPBACK_HOSTNAMES.has(parsed.hostname)
+      && !parsed.username
+      && !parsed.password
+      && parsed.pathname === "/"
+      && !parsed.search
+      && !parsed.hash
+      && Number(parsed.port || 80) === port;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedRequest(req, port) {
+  if (!isTrustedHost(req.headers.host, port)) return false;
+  return req.headers.origin === undefined || isTrustedOrigin(req.headers.origin, port);
+}
+
+function setCorsHeaders(req, res) {
+  if (typeof req.headers.origin !== "string") return;
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Sidecar-Token");
+}
+
 function resolveSidecarSettingsFile(options, env, pluginRoot) {
   if (typeof options.settingsFile === "string" && options.settingsFile.trim() !== "") {
     return path.resolve(options.settingsFile.trim());
   }
-  const explicit = typeof env.STEPFUN_SETTINGS_FILE === "string" ? env.STEPFUN_SETTINGS_FILE.trim() : "";
-  if (explicit && !explicit.includes("${PLUGIN_DATA}")) {
-    return path.resolve(explicit);
-  }
-  const stateDir = typeof env.STEPFUN_STATE_DIR === "string" ? env.STEPFUN_STATE_DIR.trim() : "";
-  if (stateDir && !stateDir.includes("${PLUGIN_DATA}")) {
-    return path.join(path.resolve(stateDir), "settings.json");
-  }
-  const pluginData = typeof env.PLUGIN_DATA === "string" ? env.PLUGIN_DATA.trim() : "";
-  if (pluginData && !pluginData.includes("${PLUGIN_DATA}")) {
-    return path.join(path.resolve(pluginData), "state", "settings.json");
-  }
-  return path.join(pluginRoot, "settings.local.json");
+  return resolveSettingsFilePath(env) ?? path.join(pluginRoot, "settings.local.json");
 }
 
 function readJsonSafeSync(filePath) {
@@ -103,11 +133,13 @@ function readMcpBaselineEnv(pluginRoot) {
   return baseline;
 }
 
-async function writeFileAtomic(filePath, content) {
+async function writeFileAtomic(filePath, content, previousMode) {
   await mkdir(path.dirname(filePath), { recursive: true });
+  const mode = previousMode ?? statSync(filePath, { throwIfNoEntry: false })?.mode;
   const tempPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    await writeFile(tempPath, content, "utf8");
+    await writeFile(tempPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    await chmod(tempPath, mode === undefined ? 0o600 : mode & 0o777);
     await rename(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
@@ -115,12 +147,40 @@ async function writeFileAtomic(filePath, content) {
   }
 }
 
-async function syncMcpConfigs(pluginRoot, normalizedSettings) {
-  const synced = [];
+function readFileSnapshot(filePath) {
+  try {
+    const mode = statSync(filePath).mode & 0o777;
+    return { existed: true, content: readFileSync(filePath, "utf8"), mode };
+  } catch (error) {
+    if (error?.code === "ENOENT") return { existed: false, content: null };
+    throw error;
+  }
+}
+
+function prepareFileWrite(filePath, content) {
+  const previous = readFileSnapshot(filePath);
+  return {
+    filePath,
+    content,
+    existed: previous.existed,
+    previousMode: previous.mode,
+    previousContent: previous.content
+  };
+}
+
+function prepareMcpConfigWrites(pluginRoot, normalizedSettings) {
+  const writes = [];
   for (const filename of ["mcp_config.json", "mcp.json"]) {
     const targetPath = path.join(pluginRoot, filename);
     if (!existsSync(targetPath)) continue;
-    const doc = readJsonSafeSync(targetPath);
+    const previous = readFileSnapshot(targetPath);
+    if (!previous.existed) continue;
+    let doc;
+    try {
+      doc = JSON.parse(previous.content);
+    } catch {
+      continue;
+    }
     if (!isObject(doc?.mcpServers?.stepfun)) continue;
     const existingEnv = isObject(doc.mcpServers.stepfun.env) ? doc.mcpServers.stepfun.env : {};
     const nextEnv = { ...existingEnv };
@@ -128,10 +188,55 @@ async function syncMcpConfigs(pluginRoot, normalizedSettings) {
       nextEnv[key] = normalizedSettings[key];
     }
     doc.mcpServers.stepfun.env = nextEnv;
-    await writeFileAtomic(targetPath, `${JSON.stringify(doc, null, 2)}\n`);
-    synced.push(filename);
+    writes.push({
+      filePath: targetPath,
+      content: `${JSON.stringify(doc, null, 2)}\n`,
+      existed: previous.existed,
+      previousMode: previous.mode,
+      previousContent: previous.content,
+      filename
+    });
   }
-  return synced;
+  return writes;
+}
+
+async function rollbackFileWrite(write, atomicWrite) {
+  if (write.existed) {
+    await atomicWrite(write.filePath, write.previousContent, write.previousMode);
+  } else {
+    await rm(write.filePath, { force: true });
+  }
+}
+
+async function commitFileWrites(writes, atomicWrite) {
+  const applied = [];
+  try {
+    for (const write of writes) {
+      if (write.content === null) {
+        await rm(write.filePath, { force: true });
+      } else {
+        await atomicWrite(write.filePath, write.content);
+      }
+      applied.push(write);
+    }
+  } catch (error) {
+    const rollbackErrors = [];
+    for (const write of [...applied].reverse()) {
+      try {
+        await rollbackFileWrite(write, atomicWrite);
+      } catch (rollbackError) {
+        rollbackErrors.push(rollbackError);
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        "Settings update failed and rollback was incomplete.",
+        { cause: error }
+      );
+    }
+    throw error;
+  }
 }
 
 function resolveSidecarLogFile(options, env, settingsFile) {
@@ -231,7 +336,13 @@ function normalizeCandidateSettings(rawInput, currentEnv, existingOverrides = {}
 }
 
 function injectBootScript(html, boot) {
-  const bootTag = `<script>window.__SIDECAR_BOOT__=${JSON.stringify(boot)};</script>`;
+  const serialized = JSON.stringify(boot)
+    .replaceAll("&", "\\u0026")
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+  const bootTag = `<script>window.__SIDECAR_BOOT__=${serialized};</script>`;
   if (html.includes("</head>")) {
     return html.replace("</head>", `${bootTag}\n</head>`);
   }
@@ -250,33 +361,21 @@ async function readJsonBody(req) {
   }
   const text = Buffer.concat(chunks, bytes).toString("utf8").trim();
   if (!text) return {};
-  return JSON.parse(text);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("Request body must be valid JSON.");
+  }
 }
 
 function safeStatusSnapshot(parsed) {
   const payload = statusPayload(parsed);
-  const notReady = new Set([
-    "not_ready", "unauthenticated", "logged_out", "logged-out",
-    "login_required", "auth_required", "authentication_required", "expired"
-  ]);
-  if (STATUS_BOOLEAN_FIELDS.some((field) => payload[field] === false)) {
-    return { authenticated: false, code: "AUTH_REQUIRED" };
+  if (requiresAuth(payload)) return { authenticated: false, code: "AUTH_REQUIRED" };
+  try {
+    return { authenticated: true, status: safeStatus(payload) };
+  } catch {
+    return { authenticated: false, code: "AUTH_CHECK_FAILED" };
   }
-  if (typeof payload.status === "string" && notReady.has(payload.status.toLowerCase())) {
-    return { authenticated: false, code: "AUTH_REQUIRED" };
-  }
-  const safe = {};
-  for (const field of STATUS_BOOLEAN_FIELDS) {
-    if (typeof payload[field] === "boolean") safe[field] = payload[field];
-  }
-  for (const field of STATUS_STRING_FIELDS) {
-    const val = payload[field];
-    if (typeof val === "string" && val.trim() && val.length <= 128 && redactText(val) === val) {
-      safe[field] = val;
-    }
-  }
-  if (Object.keys(safe).length === 0) return { authenticated: false, code: "AUTH_CHECK_FAILED" };
-  return { authenticated: true, status: safe };
 }
 
 export function createSettingsSidecar(options = {}) {
@@ -286,27 +385,29 @@ export function createSettingsSidecar(options = {}) {
   const settingsFile = resolveSidecarSettingsFile(options, env, pluginRoot);
   const logFile = resolveSidecarLogFile(options, env, settingsFile);
   const syncMcp = options.syncMcpFiles !== false;
+  const atomicWrite = options.writeFileAtomic ?? writeFileAtomic;
   const runner = options.runner ?? runCliProcess;
   const envPort = Number.parseInt(env.ANTIGRAVITY_SIDECAR_WEB_PORT || "", 10);
   const listenPort = options.port !== undefined
     ? options.port
     : (Number.isFinite(envPort) ? envPort : 0);
-  const uiAuth = String(
-    options.token
-      ?? env.ANTIGRAVITY_SIDECAR_UI_TOKEN
-      ?? env.ANTIGRAVITY_SIDECAR_AUTH_TOKEN
-      ?? env.ANTIGRAVITY_SIDECAR_WEB_TOKEN
-      ?? ""
-  ).trim();
+  const uiAuth = [
+    options.token,
+    env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
+    env.ANTIGRAVITY_SIDECAR_AUTH_TOKEN,
+    env.ANTIGRAVITY_SIDECAR_WEB_TOKEN
+  ].map((value) => String(value ?? "").trim()).find(Boolean) ?? "";
 
-  const computeState = () => {
+  const computeState = ({ includeOverrides = true } = {}) => {
     const mcpBaseline = readMcpBaselineEnv(pluginRoot);
     let overrideInfo = { exists: false, values: {} };
     let overrideError = null;
-    try {
-      overrideInfo = readSettingsOverrides(settingsFile);
-    } catch (error) {
-      overrideError = error;
+    if (includeOverrides) {
+      try {
+        overrideInfo = readSettingsOverrides(settingsFile);
+      } catch (error) {
+        overrideError = error;
+      }
     }
     const settings = { ...DEFAULT_VALUES };
     for (const key of SETTINGS_KEYS) {
@@ -360,10 +461,34 @@ export function createSettingsSidecar(options = {}) {
     return headerVal === uiAuth || queryVal === uiAuth;
   };
 
-  const server = http.createServer(async (req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Sidecar-Token");
+  let settingsMutationQueue = Promise.resolve();
+  const serializeSettingsMutation = (operation) => {
+    const result = settingsMutationQueue.then(() => withSettingsLock(settingsFile, operation));
+    settingsMutationQueue = result.catch(() => {});
+    return result;
+  };
+
+  const handleRequest = async (req, res) => {
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : listenPort;
+    const urlObj = new URL(req.url || "/", `http://${BIND_HOST}:${port || 80}`);
+    const pathname = urlObj.pathname;
+
+    if (!isTrustedRequest(req, port)) {
+      sendJson(res, 403, { ok: false, error: "Forbidden" });
+      return;
+    }
+    if (req.method === "GET" && (pathname === "/health" || pathname === "/healthz")) {
+      sendJson(res, 200, { ok: true, service: "stepfun_settings" });
+      return;
+    }
+    setCorsHeaders(req, res);
+
+    const isUi = pathname === "/" || pathname === "/ui.html";
+    if ((pathname.startsWith("/api/") || isUi) && !hasValidHeader(req, urlObj)) {
+      sendJson(res, 401, { ok: false, error: "Unauthorized" });
+      return;
+    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -371,37 +496,20 @@ export function createSettingsSidecar(options = {}) {
       return;
     }
 
-    const addr = server.address();
-    const port = typeof addr === "object" && addr ? addr.port : listenPort;
-    const urlObj = new URL(req.url || "/", `http://${BIND_HOST}:${port || 80}`);
-    const pathname = urlObj.pathname;
-
-    if (req.method === "GET" && (pathname === "/health" || pathname === "/healthz")) {
-      sendJson(res, 200, { ok: true, service: "stepfun_settings" });
-      return;
-    }
-
-    if (req.method === "GET" && (pathname === "/" || pathname === "/ui.html")) {
+    if (req.method === "GET" && isUi) {
       try {
         const html = readFileSync(uiHtmlPath, "utf8");
-        const queryKey = urlObj.searchParams.get("token")?.trim()
-          || (typeof req.headers["x-sidecar-token"] === "string" ? req.headers["x-sidecar-token"].trim() : "")
-          || uiAuth;
-        const body = injectBootScript(html, { auth: queryKey });
+        const body = injectBootScript(html, { auth: uiAuth });
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store"
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer"
         });
         res.end(body);
-      } catch (error) {
+      } catch {
         res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end(`Failed to load UI: ${error.message}`);
+        res.end("Failed to load UI.");
       }
-      return;
-    }
-
-    if (pathname.startsWith("/api/") && !hasValidHeader(req, urlObj)) {
-      sendJson(res, 401, { ok: false, error: "Unauthorized" });
       return;
     }
 
@@ -429,52 +537,58 @@ export function createSettingsSidecar(options = {}) {
         sendJson(res, 400, { ok: false, code: "INVALID_ARGUMENT", error: error.message });
         return;
       }
-      const current = computeState();
-      const { normalized, persisted, error } = normalizeCandidateSettings(body, current.settings, current.overrideValues);
-      if (error) {
-        sendJson(res, error.status, { ok: false, code: error.code, error: error.message });
-        return;
-      }
-      try {
-        loadConfig({ ...env, ...normalized });
-      } catch (configErr) {
-        sendJson(res, 400, {
-          ok: false,
-          code: configErr.code ?? "CONFIG_ERROR",
-          error: configErr.message
+      await serializeSettingsMutation(async () => {
+        const current = computeState();
+        const { normalized, persisted, error } = normalizeCandidateSettings(body, current.settings, current.overrideValues);
+        if (error) {
+          sendJson(res, error.status, { ok: false, code: error.code, error: error.message });
+          return;
+        }
+        try {
+          loadConfig({ ...env, ...normalized });
+        } catch (configErr) {
+          sendJson(res, 400, {
+            ok: false,
+            code: configErr.code ?? "CONFIG_ERROR",
+            error: configErr.message
+          });
+          return;
+        }
+        const settingsWrite = prepareFileWrite(settingsFile, `${JSON.stringify(persisted, null, 2)}\n`);
+        const mcpWrites = syncMcp ? prepareMcpConfigWrites(pluginRoot, normalized) : [];
+        await commitFileWrites([settingsWrite, ...mcpWrites], atomicWrite);
+        const syncedMcpFiles = mcpWrites.map((write) => write.filename);
+        const nextState = computeState();
+        const logInfo = inspectLogFiles(logFile);
+        sendJson(res, 200, {
+          ok: true,
+          settings: nextState.settings,
+          effective: nextState.effective,
+          hasOverrides: nextState.hasOverrides,
+          settingsFile: nextState.settingsFile,
+          syncedMcpFiles,
+          hotReloaded: true,
+          ...logInfo
         });
-        return;
-      }
-      await writeFileAtomic(settingsFile, `${JSON.stringify(persisted, null, 2)}\n`);
-      const syncedMcpFiles = syncMcp ? await syncMcpConfigs(pluginRoot, normalized) : [];
-      const nextState = computeState();
-      const logInfo = inspectLogFiles(logFile);
-      sendJson(res, 200, {
-        ok: true,
-        settings: nextState.settings,
-        effective: nextState.effective,
-        hasOverrides: nextState.hasOverrides,
-        settingsFile: nextState.settingsFile,
-        syncedMcpFiles,
-        hotReloaded: true,
-        ...logInfo
       });
       return;
     }
 
     if (req.method === "POST" && pathname === "/api/reset") {
-      await rm(settingsFile, { force: true });
-      const nextState = computeState();
-      if (syncMcp) await syncMcpConfigs(pluginRoot, nextState.settings);
-      const logInfo = inspectLogFiles(logFile);
-      sendJson(res, 200, {
-        ok: true,
-        settings: nextState.settings,
-        effective: nextState.effective,
-        hasOverrides: nextState.hasOverrides,
-        settingsFile: nextState.settingsFile,
-        hotReloaded: true,
-        ...logInfo
+      await serializeSettingsMutation(async () => {
+        const nextState = computeState({ includeOverrides: false });
+        const mcpWrites = syncMcp ? prepareMcpConfigWrites(pluginRoot, nextState.settings) : [];
+        await commitFileWrites([prepareFileWrite(settingsFile, null), ...mcpWrites], atomicWrite);
+        const logInfo = inspectLogFiles(logFile);
+        sendJson(res, 200, {
+          ok: true,
+          settings: nextState.settings,
+          effective: nextState.effective,
+          hasOverrides: nextState.hasOverrides,
+          settingsFile: nextState.settingsFile,
+          hotReloaded: true,
+          ...logInfo
+        });
       });
       return;
     }
@@ -510,10 +624,18 @@ export function createSettingsSidecar(options = {}) {
       } catch (err) {
         if (err?.code === "CLI_EXIT_NONZERO") {
           try {
-            const snap = safeStatusSnapshot(parseCliOutput(err.cliOutput ?? Buffer.alloc(0)));
-            sendJson(res, 200, { ok: false, ...snap });
+            const payload = statusPayload(parseCliOutput(err.cliOutput ?? Buffer.alloc(0)));
+            sendJson(res, 200, {
+              ok: false,
+              authenticated: false,
+              code: requiresAuth(payload) ? "AUTH_REQUIRED" : "AUTH_CHECK_FAILED"
+            });
             return;
-          } catch {
+          } catch (innerError) {
+            if (innerError?.code === "AUTH_REQUIRED") {
+              sendJson(res, 200, { ok: false, authenticated: false, code: "AUTH_REQUIRED" });
+              return;
+            }
             // Fall through to AUTH_CHECK_FAILED.
           }
           sendJson(res, 200, { ok: false, authenticated: false, code: "AUTH_CHECK_FAILED" });
@@ -529,6 +651,22 @@ export function createSettingsSidecar(options = {}) {
     }
 
     sendJson(res, 404, { ok: false, error: "Not found" });
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res);
+    } catch {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      sendJson(res, 500, {
+        ok: false,
+        code: "INTERNAL_ERROR",
+        error: "An unexpected internal error occurred."
+      });
+    }
   });
 
   return {

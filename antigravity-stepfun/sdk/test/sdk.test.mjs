@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   McpClientError,
@@ -29,6 +32,29 @@ async function withClient(scenario, run, overrides = {}) {
   } finally {
     await client.close();
   }
+}
+
+async function withBackpressure(scenario, run) {
+  const directory = mkdtempSync(join(tmpdir(), "sdk-backpressure-"));
+  try {
+    await withClient(scenario, (client) => run(client, {
+      resume: () => writeFileSync(join(directory, "resume"), ""),
+      readTrace: () => JSON.parse(readFileSync(join(directory, "trace.json"), "utf8"))
+    }), {
+      env: { FAKE_SCENARIO: scenario, FAKE_BACKPRESSURE_DIR: directory },
+      requestTimeoutMs: 2_000,
+      closeTimeoutMs: 500
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function fillWriteQueue(client) {
+  // The first large write blocks in the pipe; only subsequent messages count towards the limit.
+  const first = client.delegate({ prompt: "first", cwd: "x".repeat(256 * 1_024) });
+  const queued = Array.from({ length: 1_024 }, () => client.status());
+  return [first, ...queued];
 }
 
 function hasCode(code) {
@@ -116,6 +142,40 @@ test("request ids are monotonic strings and concurrent responses stay matched", 
   });
 });
 
+test("settled and expired request histories stop growing after many requests", async () => {
+  const originalAdd = Set.prototype.add;
+  const histories = [];
+  let client;
+  Set.prototype.add = function (value) {
+    if (typeof value === "string" && /^\d+$/.test(value) && !histories.includes(this)) histories.push(this);
+    return originalAdd.call(this, value);
+  };
+
+  try {
+    client = await connect(options("normal", { requestTimeoutMs: 2_000 }));
+    for (let index = 0; index < 1_100; index += 1) await client.status();
+    assert.equal(histories.length, 1);
+    assert.equal(histories[0].size, 1_024, "settled history limit");
+    for (let index = 0; index < 100; index += 1) await client.status();
+    assert.equal(histories[0].size, 1_024, "settled history after eviction");
+
+    const circular = {};
+    circular.self = circular;
+    for (let index = 0; index < 1_100; index += 1) {
+      await assert.rejects(client.callTool("stepfun_status", circular).promise, hasCode("PROTOCOL_ERROR"));
+    }
+    assert.equal(histories.length, 2);
+    assert.equal(histories[1].size, 1_024, "expired history limit");
+    for (let index = 0; index < 100; index += 1) {
+      await assert.rejects(client.callTool("stepfun_status", circular).promise, hasCode("PROTOCOL_ERROR"));
+    }
+    assert.equal(histories[1].size, 1_024, "expired history after eviction");
+  } finally {
+    Set.prototype.add = originalAdd;
+    await client?.close();
+  }
+});
+
 test("PendingCall.cancel sends cancellation and resolves with the tool error Result", async () => {
   await withClient("normal", async (client) => {
     const pending = client.delegate({ prompt: "slow", cwd: sdkRoot });
@@ -125,6 +185,28 @@ test("PendingCall.cancel sends cancellation and resolves with the tool error Res
     assert.equal(result.status, "error");
     assert.equal(result.error.code, "CANCELLED");
     assert.equal(pending.cancel(), false);
+  });
+});
+
+test("stdin backpressure preserves request and cancellation order", async () => {
+  await withBackpressure("backpressure-order", async (client, { resume, readTrace }) => {
+    const first = client.delegate({ prompt: "first", cwd: "x".repeat(256 * 1_024) });
+    const second = client.delegate({ prompt: "second", cwd: sdkRoot });
+    const cancelled = client.delegate({ prompt: "slow", cwd: sdkRoot });
+    assert.equal(cancelled.cancel("cancel while backpressured"), true);
+
+    resume();
+    const [firstResult, secondResult, cancelledResult] = await Promise.all([first, second, cancelled]);
+    assert.equal(firstResult.result.text, "0:first");
+    assert.equal(secondResult.result.text, "1:second");
+    assert.equal(cancelledResult.error.code, "CANCELLED");
+    await client.close();
+    assert.deepEqual(readTrace(), [
+      ["tools/call", first.requestId],
+      ["tools/call", second.requestId],
+      ["tools/call", cancelled.requestId],
+      ["notifications/cancelled", cancelled.requestId]
+    ]);
   });
 });
 
@@ -151,6 +233,55 @@ test("close is idempotent and rejects unfinished calls", async () => {
 
   await assert.rejects(client.status().promise, hasCode("CLIENT_CLOSED"));
   assert.throws(() => client.cancel("2"), hasCode("CLIENT_CLOSED"));
+});
+
+test("stdin accepts queued write 1024 and rejects write 1025", { timeout: 5_000 }, async () => {
+  await withBackpressure("backpressure-order", async (client, { resume, readTrace }) => {
+    const calls = fillWriteQueue(client);
+    const overflow = client.status();
+    await assert.rejects(overflow.promise, (error) => {
+      assert.ok(error instanceof McpClientError);
+      assert.equal(error.code, "TRANSPORT_ERROR");
+      assert.equal(error.details.reason, "WRITE_QUEUE_FULL");
+      return true;
+    });
+
+    resume();
+    const results = await Promise.all(calls);
+    assert.equal(results.at(-1).status, "ok");
+    assert.equal(results.at(-1).requestId, calls.at(-1).requestId);
+    await client.close();
+    assert.deepEqual(readTrace(), calls.map((call) => ["tools/call", call.requestId]));
+  });
+});
+
+test("close flushes a full stdin queue and cancellations in FIFO order", { timeout: 5_000 }, async () => {
+  await withBackpressure("backpressure-close", async (client, { resume, readTrace }) => {
+    const calls = fillWriteQueue(client);
+    const rejections = calls.map((call) => assert.rejects(call.promise, hasCode("CLIENT_CLOSED")));
+    const started = performance.now();
+    const closing = client.close();
+    resume();
+    await closing;
+    assert.ok(performance.now() - started < 2_000, "close() did not complete within its bounded grace period");
+    await Promise.all(rejections);
+
+    const ids = calls.map((call) => call.requestId);
+    assert.deepEqual(readTrace(), [
+      ...ids.map((id) => ["tools/call", id]),
+      ...ids.map((id) => ["notifications/cancelled", id])
+    ]);
+  });
+});
+
+test("close stays bounded when the server never resumes reading", { timeout: 3_000 }, async () => {
+  await withBackpressure("backpressure-close", async (client) => {
+    const calls = fillWriteQueue(client);
+    const rejections = calls.map((call) => assert.rejects(call.promise, hasCode("CLIENT_CLOSED")));
+    // Leave the fixture paused: close must exhaust its terminate/kill grace period and resolve.
+    await client.close();
+    await Promise.all(rejections);
+  });
 });
 
 for (const scenario of ["text-mismatch", "iserror-mismatch", "invalid-result", "wrong-request-id", "wrong-tool"]) {
@@ -206,6 +337,22 @@ test("unexpected server exit rejects pending work with TRANSPORT_CLOSED", async 
   await withClient("exit-unexpected", async (client) => {
     await assert.rejects(client.listTools().promise, hasCode("TRANSPORT_CLOSED"));
   });
+});
+
+test("stdin stream errors reject pending work without unhandled errors", async () => {
+  await withClient("stdin-error", async (client) => {
+    const first = client.delegate({ prompt: "fail", cwd: "x".repeat(256 * 1_024) });
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+    const second = client.status();
+    for (const pending of [first, second]) {
+      await assert.rejects(pending.promise, (error) => {
+        assert.ok(error instanceof McpClientError);
+        assert.equal(error.code, "TRANSPORT_ERROR");
+        assert.equal(error.details.stream, "stdin");
+        return true;
+      });
+    }
+  }, { requestTimeoutMs: 2_000, closeTimeoutMs: 100 });
 });
 
 test("invalid initialize results reject connect", async () => {
