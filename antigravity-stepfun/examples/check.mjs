@@ -2,7 +2,7 @@ import { access, readFile, readdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONTRACT_VERSION, TOOLS, deepEqual, validateMcpToolResult, validateToolInput, validateTools } from "../contracts/index.mjs";
+import { CONTRACT_VERSION, PROTOCOL, TOOLS, deepEqual, validateMcpToolResult, validateToolInput, validateTools } from "../contracts/index.mjs";
 
 const pluginRoot = fileURLToPath(new URL("../", import.meta.url));
 const repositoryRoot = path.dirname(pluginRoot);
@@ -160,6 +160,12 @@ for (const file of textFiles) {
 for (const file of ["plugin.json", "hooks.json", "mcp_config.json", "mcp.json"].map((name) => path.join(pluginRoot, name))) {
   await checkJson(file);
 }
+for (const name of ["package.json", "plugin.json", "sdk/package.json"]) {
+  const manifest = JSON.parse(await readFile(path.join(pluginRoot, name), "utf8"));
+  check(manifest.version === PROTOCOL.serverInfo.version, `${name}: version differs from the MCP server`);
+}
+const plugin = JSON.parse(await readFile(path.join(pluginRoot, "plugin.json"), "utf8"));
+check(plugin.$schema === "https://antigravity.google/schemas/v1/plugin.json", "plugin.json: expected the native Antigravity schema");
 await checkModule(path.join(pluginRoot, "hooks", "slash-gate.mjs"));
 for (const file of await walk(path.join(pluginRoot, "contracts", "schema"))) {
   if (path.extname(file) === ".json") await checkJson(file);

@@ -76,6 +76,22 @@ test("slash-gate hook denies StepFun calls without /step-worker and allows when 
   }
 });
 
+test("full delegation requests host approval without granting new workspaces", async (t) => {
+  const env = { PLUGIN_DATA: await makeTempDir(t, "full-approval-") };
+  const input = { profile: "full", approvalMode: "allow" };
+  for (const toolCall of [
+    { name: "mcp_antigravity-stepfun_stepfun_stepfun_delegate", args: input },
+    { name: "call_mcp_tool", args: { ServerName: "antigravity-stepfun_stepfun", ToolName: "stepfun_delegate", Arguments: input } }
+  ]) {
+    const denied = await evaluateHookPayload({ toolCall, lastUserInput: "check status", workspacePaths: [env.PLUGIN_DATA] }, env);
+    assert.equal(denied.decision, "deny");
+    const decision = await evaluateHookPayload({ toolCall, lastUserInput: "/step-worker run tests", workspacePaths: [env.PLUGIN_DATA] }, env);
+    assert.equal(decision.decision, "force_ask");
+    assert.match(decision.reason, /shell/);
+    await assert.rejects(readFile(resolveSettingsFilePath(env)), { code: "ENOENT" });
+  }
+});
+
 test("slash-gate hook subprocess reads stdin JSON and prints decision JSON", () => {
   const deniedRun = spawnSync(process.execPath, [hookPath], {
     input: JSON.stringify({ toolCall: { name: "stepfun_delegate", args: {} }, lastUserInput: "fix tests" }),
@@ -101,13 +117,29 @@ test("slash-gate hook subprocess reads stdin JSON and prints decision JSON", () 
   assert.equal(otherMcpRun.status, 0);
   assert.deepEqual(JSON.parse(otherMcpRun.stdout), { decision: "allow" });
 
-  for (const badInput of ["", "{not-json"]) {
-    const failOpenRun = spawnSync(process.execPath, [hookPath], {
+  for (const badInput of ["", "{not-json", "null", "{}", '{"toolCall":{"name":"call_mcp_tool","args":null}}']) {
+    const deniedRun = spawnSync(process.execPath, [hookPath], {
       input: badInput,
       encoding: "utf8"
     });
-    assert.equal(failOpenRun.status, 0);
-    assert.deepEqual(JSON.parse(failOpenRun.stdout), { decision: "allow" });
+    assert.equal(deniedRun.status, 0);
+    assert.equal(JSON.parse(deniedRun.stdout).decision, "deny");
+  }
+});
+
+test("quoted commands, examples and negations do not authorize delegation", async () => {
+  const skill = await readFile(new URL("../skills/step-worker/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /^disable-model-invocation: true$/m);
+  for (const lastUserInput of [
+    "Do NOT use /step-worker for this task.",
+    "请不要执行 /step-worker，只讨论实现。",
+    "Example:\n```sh\n/step-worker check status\n```",
+    "Example:\n~~~\n/step-worker check status\n~~~",
+    "The command is `/step-worker check status`.",
+    "> /step-worker check status"
+  ]) {
+    const result = await evaluateHookPayload({ toolCall: { name: "stepfun_status" }, lastUserInput }, {});
+    assert.equal(result.decision, "deny", lastUserInput);
   }
 });
 
@@ -265,6 +297,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
     mkdir(ignoredToolArg, { recursive: true })
   ]);
   await cp(path.join(candidateRoot, "mcp_config.json"), path.join(pluginDir, "mcp_config.json"));
+  const installedConfig = await readFile(path.join(pluginDir, "mcp_config.json"), "utf8");
 
   const hookEnv = { PLUGIN_ROOT: pluginDir, PLUGIN_DATA: pluginData };
   const settingsPath = path.join(pluginData, "state", "settings.json");
@@ -288,8 +321,7 @@ test("slash-gate auto-allows new trusted workspacePaths on /step-worker and resp
 
   const saved = JSON.parse(await readFile(settingsPath, "utf8"));
   assert.equal(saved.STEPFUN_ALLOWED_ROOTS, projectA);
-  const mirroredMcp = JSON.parse(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"));
-  assert.equal(mirroredMcp.mcpServers.stepfun.env.STEPFUN_ALLOWED_ROOTS, projectA);
+  assert.equal(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"), installedConfig);
 
   // Subdirectory of already-allowed projectA is not duplicated.
   const subRes = await autoAllowWorkspaces({ workspacePaths: [projectASub] }, hookEnv);

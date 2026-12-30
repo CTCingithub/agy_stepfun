@@ -8,18 +8,18 @@ A zero-dependency Node.js ESM Antigravity Agent Plugin + MCP stdio server for **
   - `stepfun_delegate`: runs a coding task through the local `step` CLI under explicit `profile`, `approvalMode`, concurrency, and path constraints.
   - `stepfun_status`: runs `step auth check --provider step --json --no-refresh` and returns a strict safe-field whitelist (`authenticated`, `loggedIn`, `isAuthenticated`, `provider`, `authType`, `status`, plus read-only `allowedModels`, `defaultModel`, and `defaultEffort` when configured).
 - **Slash Gate & Context Hygiene**:
-  - [`hooks.json`](hooks.json) + [`hooks/slash-gate.mjs`](hooks/slash-gate.mjs): hard `PreToolUse` gate requiring explicit `/step-worker` for both direct and lazy `call_mcp_tool` invocations, plus automatic workspace trust on first `/step-worker` in a new project (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`).
+  - [`hooks.json`](hooks.json) + [`hooks/slash-gate.mjs`](hooks/slash-gate.mjs): a `PreToolUse` gate for direct and lazy `call_mcp_tool` invocations. Start a line with `/step-worker` or a direct request such as `请运行 /step-worker`. The gate ignores quoted examples and negations.
   - [`rules/AGENTS.md`](rules/AGENTS.md) (1-line always-on rule) and [`skills/step-worker/SKILL.md`](skills/step-worker/SKILL.md) (on-demand delegation workflow).
 - **Settings Sidecar & Plugin Metadata**:
-  - [`sidecars/stepfun_settings/`](sidecars/stepfun_settings/sidecar.json): **Step Worker Settings** web UI (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`), English by default with a persisted `简体中文` language switcher and live hot-reload.
+  - [`sidecars/stepfun_settings/sidecar.json`](sidecars/stepfun_settings/sidecar.json): **Step Worker Settings** for global Desktop installs, English by default with a persisted `简体中文` switcher. Workspace installs and Antigravity CLI do not run this Sidecar.
   - [`plugin.json`](plugin.json) (`displayName`: `"Step Worker"`) and [`assets/logo.svg`](assets/logo.svg).
 - **Dual MCP Launch Configuration**:
-  - [`mcp_config.json`](mcp_config.json) (Desktop native mode) and [`mcp.json`](mcp.json) (Agent Plugins Spec mode); both launch the same [`src/server.mjs`](src/server.mjs).
+  - [`plugin.json`](plugin.json) uses the native Antigravity v1 schema. Desktop loads [`mcp_config.json`](mcp_config.json); [`mcp.json`](mcp.json) is for external Agent Plugins launchers, not a second native Desktop server.
 
 ## Contract & Architecture
 
 - [`contracts/`](contracts/FREEZE.md) is the single source of truth for the frozen public contract, currently **1.3.0** (`Result.schemaVersion` is `"1"`). Schemas, runtime constants, generated TypeScript types, and contract tests must stay synchronized.
-- All runtime modules live directly in [`src/`](src/) (`server.mjs`, `service.mjs`, `config.mjs`, `validation.mjs`, `argv.mjs`, `parser.mjs`, `process.mjs`, `paths.mjs`, `result.mjs`, `errors.mjs`, `contract.mjs`).
+- MCP runtime modules live in [`src/`](src/). The hook and Sidecar share settings parsing and locking without modifying the installed bundle.
 
 See [`docs/contracts-and-blackbox.md`](docs/contracts-and-blackbox.md) for contract rules and the black-box probe matrix.
 
@@ -56,6 +56,7 @@ Key CLI flags (full Windows/macOS/Linux walkthrough in [`docs/desktop-installati
 - `--scope <global|workspace>` (default `global`), `--workspace <dir>`, `--target <dir>`, `--source <dir>`
 - `--roots <d1,d2,...>`, `--models <m1,m2,...>`, `--default-model <name>`, `--effort <auto|off|minimal|low|medium|high|xhigh|max>`, `--concurrency <1..20>`
 - `--step-bin <path>`, `--node-bin <path>` / `--pin-node` (pins `mcp_config.json`, `mcp.json`, `hooks.json`, and `sidecars/stepfun_settings/sidecar.json`)
+- Relative executable paths containing a separator (e.g. `./tools/step`) are resolved against the installer's working directory. Bare names use the host's `PATH`. Windows requires a native `step.exe`, not a `.cmd` or `.bat` shim; no shell is used.
 - `--force`, `--install-if-missing`, `--if-present`, `--dry-run`, `-h` / `--help`
 
 ### Direct stdio Client
@@ -64,13 +65,15 @@ Run `node src/server.mjs` (or `agy-stepfun-mcp` after `npm link`). Standard outp
 
 ## Configuration
 
-Desktop GUI-launched MCP processes may not inherit shell `export` values. After installing, open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`) — English default with `简体中文` switcher — to configure free-form allowed models, default model, default reasoning effort, max concurrency, workspace roots, and operational logs. Saving writes `${PLUGIN_DATA}/state/settings.json` and mirrors into `mcp_config.json` / `mcp.json`; `src/server.mjs` hot-reloads changes on the next MCP call without restarting Desktop. [`stepfun.env.example`](stepfun.env.example) provides a non-sensitive template. Never put tokens or API keys in configuration files.
+Desktop GUI-launched MCP processes may not inherit shell `export` values. Open **Step Worker Settings** from the global Desktop plugin's auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`) to configure allowed models, default model and effort, concurrency, workspace roots, and operational logs. [`stepfun.env.example`](stepfun.env.example) provides a non-sensitive template. Never put tokens or API keys in configuration files.
 
-When the host supplies a Sidecar token, both the settings UI and API require it. The Sidecar accepts only trusted loopback Host/Origin values, does not use wildcard CORS, and serializes multi-file settings updates with rollback on failure. Configuration snapshots keep queued calls consistent across hot reloads.
+`settings.json` overrides the MCP launch environment. Once the launcher injects a supported setting, MCP does not fill in missing values from another template: an empty root list stays empty. The native hook and Sidecar use environment values over the installed native template. With shared state, they atomically replace only `${PLUGIN_DATA}/state/settings.json` under a cross-process lock. The next MCP call picks up changes; queued calls keep their snapshots. **Reset clears overrides**, including auto-added roots, not the installed template. Use separate state directories for launchers that should not share overrides.
+
+Host-managed Sidecars require the host token for both UI and API and accept only trusted loopback Host/Origin values. If no shared settings path is available, the Sidecar uses `ANTIGRAVITY_EXECUTABLE_DATA_DIR/state/settings.json` and warns that MCP will not see changes. It never falls back to writing into the plugin directory.
 
 When `STEPFUN_STEP_BIN` is unset, empty, or `"step"`, and `"step"` is not on `PATH`, the server probes POSIX user paths (`~/.stepcode/bin/step`, `~/.local/bin/step`, `/opt/homebrew/bin/step`, `/usr/local/bin/step`) or Windows user paths (`%USERPROFILE%\.stepcode\bin\step.exe`, `%LOCALAPPDATA%\stepcode\bin\step.exe`) before falling back to `"step"`.
 
-Delegate calls require a platform-absolute `cwd` (including Windows drive-letter and UNC paths) inside at least one root in `STEPFUN_ALLOWED_ROOTS` (verified via `realpath` against segment-prefix and symlink escapes). By default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`), `/step-worker` automatically trusts host `workspacePaths` into `settings.json` and MCP configs on first use in a new project.
+Delegate calls require a platform-absolute `cwd` (including Windows drive-letter and UNC paths) inside at least one root in `STEPFUN_ALLOWED_ROOTS` (verified via `realpath` against segment-prefix and symlink escapes). By default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`), non-`full` `/step-worker` calls add host `workspacePaths` (or `cwd` when absent) to the shared overrides on first use. To restrict delegation to preconfigured roots, set `STEPFUN_AUTO_ALLOW_WORKSPACE=false`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -84,6 +87,7 @@ Delegate calls require a platform-absolute `cwd` (including Windows drive-letter
 | `STEPFUN_DEFAULT_TIMEOUT_MS` | `120000` | Default timeout (covers queue wait + CLI execution; shared deadline for status) |
 | `STEPFUN_MAX_TIMEOUT_MS` | `600000` | Maximum accepted `timeoutMs` |
 | `STEPFUN_MAX_OUTPUT_BYTES` | `1048576` | Maximum retained CLI stdout |
+| `STEPFUN_MAX_RAW_STREAM_BYTES` | `67108864` | Raw Step event stream limit in bytes, from `STEPFUN_MAX_OUTPUT_BYTES` through `1073741824`; independent of retained text |
 | `STEPFUN_MAX_STDERR_BYTES` | `65536` | Maximum retained CLI stderr |
 | `STEPFUN_ENABLE_RETRY` | `false` | Opt-in bounded retry (`true` only) for eligible pre-start spawn errors |
 | `STEPFUN_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
@@ -106,7 +110,7 @@ Delegate calls require a platform-absolute `cwd` (including Windows drive-letter
 }
 ```
 
-Only `prompt` and `cwd` are required. Unknown properties, blank prompts, and blank/whitespace-only models are rejected (`INVALID_ARGUMENT`). When `STEPFUN_ALLOWED_MODELS` is set, the base model (after stripping any `:level` suffix) must belong to that allowlist. Optional `effort` (compatibility alias `thinking`) accepts `off | minimal | low | medium | high | xhigh | max`.
+Only `prompt` and `cwd` are required. Unknown properties, blank prompts, blank/whitespace-only models and prompts starting with `@` are rejected (`INVALID_ARGUMENT`). The CLI treats `--` as the end of options but still expands leading `@file` references. Use task text such as `Review the file src/server.mjs` instead. When `STEPFUN_ALLOWED_MODELS` is set, the base model (after stripping any `:level` suffix) must belong to that allowlist. Optional `effort` (compatibility alias `thinking`) accepts `off | minimal | low | medium | high | xhigh | max`.
 
 Effort precedence: explicit `effort`/`thinking` > recognized `:level` suffix on selected model > concrete `STEPFUN_DEFAULT_EFFORT`/`STEPFUN_DEFAULT_THINKING` > CLI default. When `STEPFUN_DEFAULT_EFFORT=auto`, `tools/list` signals `mode: auto` so Gemini selects `effort` per task while keeping the canonical `effort` schema unchanged. When `params._meta.progressToken` is provided, sanitized `notifications/progress` events (`queued`, `started`, safe CLI milestones, heartbeats) are emitted.
 
@@ -118,7 +122,7 @@ Host-namespaced tools follow `<plugin-name>_<server-name>` (typically `antigravi
 | `workspace-write` | `--tools read,grep,find,ls,edit,write` | Never retried; serialized across overlapping paths |
 | `full` | `--tools read,grep,find,ls,edit,write,bash,powershell` | Never retried; serialized across overlapping paths |
 
-`full` requires explicit `approvalMode: "allow"`.
+`full` requires explicit `approvalMode: "allow"`; the Antigravity hook also returns `force_ask` for one-time confirmation. It does not auto-add workspaces for `full`: configure the root in Settings before confirming. The native `edit`/`write` tool set is retained for CLI compatibility. Do not assume the stale-write checks of newer Step-specific `edit_file`/`write_file` tools; review diffs and test after writes.
 
 ### `stepfun_status`
 

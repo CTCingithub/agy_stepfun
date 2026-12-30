@@ -27,7 +27,7 @@ const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 const FORCE_KILL_GRACE_MS = 1_000;
 const REQUEST_HISTORY_LIMIT = 1_024;
 const WRITE_QUEUE_LIMIT = 1_024;
-const CLIENT_INFO = Object.freeze({ name: "antigravity-stepfun-sdk", version: "0.1.1" });
+const CLIENT_INFO = Object.freeze({ name: "antigravity-stepfun-sdk", version: PROTOCOL.serverInfo.version });
 
 export class McpClientError extends Error {
   constructor(code, message, { cause, requestId, details } = {}) {
@@ -325,10 +325,8 @@ export class McpClient {
       throw new TypeError("Cancellation reason must be a string.");
     }
 
-    const id = String(requestId);
-    if (!this.#pending.has(id)) return false;
-    this.#sendCancellation(id, reason);
-    return true;
+    const entry = this.#pending.get(String(requestId));
+    return entry ? this.#sendCancellation(entry, reason) : false;
   }
 
   close() {
@@ -338,9 +336,9 @@ export class McpClient {
     this.#terminalError ??= closedError;
     this.#state = "closing";
 
-    for (const requestId of this.#pending.keys()) {
+    for (const entry of this.#pending.values()) {
       try {
-        this.#sendCancellation(requestId, "Client closed.");
+        this.#sendCancellation(entry, "Client closed.");
       } catch {
         // Pending promises are rejected below even if the transport is already gone.
       }
@@ -393,7 +391,7 @@ export class McpClient {
     this.#pending.delete(entry.requestId);
     retainRequestId(this.#expiredIds, entry.requestId);
     try {
-      this.#sendCancellation(entry.requestId, "Request timed out.");
+      this.#sendCancellation(entry, "Request timed out.");
     } catch {
       // The timeout remains the terminal result for this request.
     }
@@ -403,10 +401,12 @@ export class McpClient {
     }));
   }
 
-  #sendCancellation(requestId, reason) {
-    const params = { requestId };
+  #sendCancellation(entry, reason) {
+    if (entry.method === "initialize") return false;
+    const params = { requestId: entry.requestId };
     if (reason !== undefined) params.reason = reason;
     this.#send({ jsonrpc: "2.0", method: "notifications/cancelled", params }, true);
+    return true;
   }
 
   #send(message, allowClosing = false) {

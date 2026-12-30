@@ -21,6 +21,7 @@ import { StepFunService } from "./service.mjs";
 export const MAX_INPUT_FRAME_BYTES = 1024 * 1024;
 export const MAX_REQUEST_ID_LENGTH = 64;
 export const MAX_ACTIVE_CALLS = 20;
+const BATCH_PROTOCOL_VERSION = "2025-03-26";
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -133,6 +134,9 @@ export function createMcp(options = {}) {
   };
 
   const activeCalls = new Map();
+  let negotiatedProtocolVersion = null;
+  let batchReady = false;
+  let activeBatches = 0;
   const signalHandlers = [];
   let started = false;
   let closing = false;
@@ -267,9 +271,7 @@ export function createMcp(options = {}) {
     updateInputPause();
   };
 
-  const rpcError = (id, code, message) => {
-    send({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
-  };
+  const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
   const onStdoutDrain = () => {
     writeBlocked = false;
@@ -289,56 +291,76 @@ export function createMcp(options = {}) {
     void close();
   };
 
-  function handleCancellation(message) {
-    if (!isObject(message) || message.jsonrpc !== "2.0" || Object.hasOwn(message, "id")
-      || message.method !== "notifications/cancelled" || !isObject(message.params)) return false;
-    const { requestId } = message.params;
-    if ((typeof requestId !== "string" && typeof requestId !== "number")
-      || String(requestId).length > requestIdLimit) return true;
-    const key = String(requestId);
-    activeCalls.get(key)?.controller.abort();
+  function isCancellation(message) {
+    return isObject(message) && message.jsonrpc === "2.0" && !Object.hasOwn(message, "id")
+      && message.method === "notifications/cancelled" && isObject(message.params);
+  }
+
+  function applyCancellation(requestId) {
+    if (!validRequestId(requestId, requestIdLimit)) return false;
+    const active = activeCalls.get(requestId);
+    let applied = active !== undefined;
+    active?.controller.abort();
     for (const frame of deferredFrames) {
-      const id = frame.message?.id;
-      if (frame.message?.method === "tools/call" && (typeof id === "string" || typeof id === "number")
-        && String(id) === key) {
-        frame.cancelled = true;
+      const messages = Array.isArray(frame.message) ? frame.message : [frame.message];
+      for (const pending of messages) {
+        if (pending?.method === "tools/call" && pending.id === requestId) {
+          frame.cancelled.add(pending);
+          applied = true;
+        }
       }
     }
+    return applied;
+  }
+
+  function handleCancellation(message) {
+    if (!isCancellation(message)) return false;
+    applyCancellation(message.params.requestId);
     return true;
   }
 
   function deferFrame(text) {
     const bytes = Buffer.byteLength(text);
-    if (deferredInputBytes + bytes > maxDeferredInputBytes) {
-      void close();
-      return;
-    }
     let message = null;
     try {
       message = JSON.parse(text);
     } catch {
       // Report malformed frames in order when request dispatch resumes.
     }
-    if (handleCancellation(message)) return;
-    deferredFrames.push({ message, bytes, cancelled: false });
+    const cancelled = new Set();
+    const isBatch = Array.isArray(message) && batchReady;
+    if (isBatch) {
+      // Overtake active or earlier deferred work only. Unmatched cancellations
+      // must run in item order when a mixed batch resumes.
+      for (const item of message) {
+        if (isCancellation(item) && applyCancellation(item.params.requestId)) cancelled.add(item);
+      }
+      if (cancelled.size > 0 && cancelled.size === message.length) return;
+    } else if (handleCancellation(message)) return;
+    // Cancellation consumes no deferred storage, even when the queue is full.
+    if (deferredInputBytes + bytes > maxDeferredInputBytes) {
+      if (!isBatch || message.length === 0 || !message.every(isCancellation)) void close();
+      return;
+    }
+    deferredFrames.push({ message, bytes, cancelled });
     deferredInputBytes += bytes;
   }
 
   function dispatchFrame({ message, cancelled }) {
-    if (message === null) rpcError(null, -32700, "Parse error.");
+    if (message === null) send(rpcError(null, -32700, "Parse error."));
     else void handleMessage(message, cancelled);
   }
 
   function drainLines() {
     if (closing) return;
     if (!inputPaused && deferredFrames.length > 0) {
-      const batch = deferredFrames;
+      const frames = deferredFrames;
       deferredFrames = [];
       deferredInputBytes = 0;
-      for (const [index, frame] of batch.entries()) {
+      for (const [index, frame] of frames.entries()) {
         if (closing) return;
         if (inputPaused) {
-          deferredFrames = batch.slice(index);
+          deferredFrames = frames.slice(index);
           for (const pending of deferredFrames) deferredInputBytes += pending.bytes;
           break;
         }
@@ -361,13 +383,13 @@ export function createMcp(options = {}) {
       inputBuffer = inputBuffer.subarray(newline + 1);
       if (discardingFrame) {
         discardingFrame = false;
-        rpcError(null, -32700, "Parse error: input frame exceeds the limit.");
+        send(rpcError(null, -32700, "Parse error: input frame exceeds the limit."));
         continue;
       }
       if (line.length > 0 && line[line.length - 1] === 13) line = line.subarray(0, line.length - 1);
       if (line.length === 0) continue;
       if (line.length > frameLimit) {
-        rpcError(null, -32700, "Parse error: input frame exceeds the limit.");
+        send(rpcError(null, -32700, "Parse error: input frame exceeds the limit."));
         continue;
       }
       if (inputPaused) {
@@ -384,45 +406,82 @@ export function createMcp(options = {}) {
     try {
       message = JSON.parse(line);
     } catch {
-      rpcError(null, -32700, "Parse error.");
+      send(rpcError(null, -32700, "Parse error."));
       return;
     }
     await handleMessage(message);
   }
 
   async function handleMessage(message, cancelled = false) {
-    if (closing || handleCancellation(message)) return;
+    if (closing) return;
+    const wasCancelled = (item) => cancelled instanceof Set ? cancelled.has(item) : cancelled;
+    if (Array.isArray(message)) {
+      if (!batchReady || message.length === 0) {
+        send(rpcError(null, -32600, "Invalid Request."));
+        return;
+      }
+      if (message.every(isCancellation)) {
+        for (const item of message) handleCancellation(item);
+        return;
+      }
+      if (activeBatches >= maxActiveCalls) {
+        send(rpcError(null, -32600, "Too many active batches."));
+        return;
+      }
+      activeBatches += 1;
+      try {
+        const pending = message.map((item) => handleRequest(item, wasCancelled(item), true));
+        // Keep synchronous batches within the current frame's backpressure boundary.
+        const settled = pending.some((reply) => reply instanceof Promise) ? await Promise.all(pending) : pending;
+        const replies = settled.filter(Boolean);
+        if (replies.length > 0) send(replies);
+      } finally {
+        activeBatches -= 1;
+      }
+      return;
+    }
+
+    const reply = handleRequest(message, wasCancelled(message));
+    if (reply instanceof Promise) void reply.then(send);
+    else if (reply) send(reply);
+  }
+
+  function handleRequest(message, cancelled, inBatch = false) {
+    if (closing || (!cancelled && handleCancellation(message))) return;
     const hasId = isObject(message) && Object.hasOwn(message, "id");
     const id = hasId ? message.id : null;
     if (hasId && !validRequestId(id, requestIdLimit)) {
-      rpcError(null, -32600, "Invalid request id.");
-      return;
+      return rpcError(null, -32600, "Invalid request id.");
     }
     if (!isObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
-      rpcError(hasId ? id : null, -32600, "Invalid Request.");
-      return;
+      return rpcError(id, -32600, "Invalid Request.");
     }
 
-    const key = hasId ? String(id) : null;
+    const key = hasId ? id : null;
     if (hasId && activeCalls.has(key)) {
-      rpcError(id, -32600, "Request id is already active.");
-      return;
+      return rpcError(id, -32600, "Request id is already active.");
     }
 
-    let params = message.params === undefined ? {} : message.params;
+    const params = message.params === undefined ? {} : message.params;
     if (!isObject(params)) {
-      if (hasId) rpcError(id, -32602, "Invalid params.");
+      if (hasId) return rpcError(id, -32602, "Invalid params.");
       return;
     }
 
     if (!hasId) {
+      if (!inBatch && negotiatedProtocolVersion === BATCH_PROTOCOL_VERSION && message.method === "notifications/initialized") {
+        batchReady = true;
+      }
       return;
     }
 
     if (message.method === "initialize") {
+      if (inBatch) return rpcError(id, -32600, "initialize must not be batched.");
       const requested = params.protocolVersion;
       const protocolVersion = PROTOCOL_VERSIONS.includes(requested) ? requested : DEFAULT_PROTOCOL_VERSION;
-      send({
+      negotiatedProtocolVersion = protocolVersion;
+      batchReady = false;
+      return {
         jsonrpc: "2.0",
         id,
         result: {
@@ -430,26 +489,21 @@ export function createMcp(options = {}) {
           capabilities: PROTOCOL.capabilities,
           serverInfo: PROTOCOL.serverInfo
         }
-      });
-      return;
+      };
     }
     if (message.method === "ping") {
-      send({ jsonrpc: "2.0", id, result: {} });
-      return;
+      return { jsonrpc: "2.0", id, result: {} };
     }
     if (message.method === "tools/list") {
       refreshConfigIfChanged();
-      send({ jsonrpc: "2.0", id, result: { tools: toolsForConfig(config, configError) } });
-      return;
+      return { jsonrpc: "2.0", id, result: { tools: toolsForConfig(config, configError) } };
     }
     if (message.method !== "tools/call") {
-      rpcError(id, -32601, "Method not found.");
-      return;
+      return rpcError(id, -32601, "Method not found.");
     }
     refreshConfigIfChanged();
     if (typeof params.name !== "string" || !TOOL_NAMES.includes(params.name)) {
-      rpcError(id, -32602, "Unknown tool.");
-      return;
+      return rpcError(id, -32602, "Unknown tool.");
     }
     let activeForTool = 0;
     for (const active of activeCalls.values()) {
@@ -457,8 +511,7 @@ export function createMcp(options = {}) {
     }
     const toolCap = params.name === "stepfun_status" ? 4 : maxActiveCalls;
     if (activeForTool >= toolCap) {
-      rpcError(id, -32600, "Too many active tool calls.");
-      return;
+      return rpcError(id, -32600, "Too many active tool calls.");
     }
 
     const progressToken = isObject(params._meta) && validProgressToken(params._meta.progressToken)
@@ -501,7 +554,7 @@ export function createMcp(options = {}) {
       }
       if (activeCalls.get(key) === entry) activeCalls.delete(key);
       if (!closing) {
-        send({
+        const response = {
           jsonrpc: "2.0",
           id,
           result: {
@@ -509,7 +562,7 @@ export function createMcp(options = {}) {
             structuredContent: result,
             isError: result.status === "error"
           }
-        });
+        };
         log(result.status === "error" ? "error" : "info", {
           event: "tool_call",
           requestId: String(id),
@@ -520,9 +573,11 @@ export function createMcp(options = {}) {
           exitCode: result.meta.exitCode,
           truncated: result.meta.truncated
         });
+        return response;
       }
       return result;
     })();
+    return entry.promise;
   }
 
   function start() {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  McpClient,
   McpClientError,
   PendingCall,
   SDK_ERROR_CODES,
@@ -353,6 +354,52 @@ test("stdin stream errors reject pending work without unhandled errors", async (
       });
     }
   }, { requestTimeoutMs: 2_000, closeTimeoutMs: 100 });
+});
+
+function hangingInitialize(t, requestTimeoutMs) {
+  const directory = mkdtempSync(join(tmpdir(), "sdk-initialize-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const traceFile = join(directory, "trace.json");
+  return {
+    options: options("init-timeout", {
+      requestTimeoutMs,
+      env: { FAKE_SCENARIO: "init-timeout", FAKE_TRACE_FILE: traceFile }
+    }),
+    readTrace: () => JSON.parse(readFileSync(traceFile, "utf8"))
+  };
+}
+
+test("cancel and close skip initialize but still cancel other pending requests", async (t) => {
+  const trace = hangingInitialize(t, 2_000);
+  const client = new McpClient(trace.options);
+  const initializing = client.initialize();
+  const pending = client.delegate({ prompt: "never", cwd: sdkRoot });
+  const rejections = Promise.all([
+    assert.rejects(initializing, hasCode("CLIENT_CLOSED")),
+    assert.rejects(pending.promise, hasCode("CLIENT_CLOSED"))
+  ]);
+  const accepted = client.cancel("1");
+  await client.close();
+  await rejections;
+  assert.equal(accepted, false);
+  assert.deepEqual(trace.readTrace(), [
+    ["initialize", "1"],
+    ["tools/call", "2"],
+    ["notifications/cancelled", "2"]
+  ]);
+});
+
+test("initialize timeout fails boundedly without a cancellation notification", { timeout: 3_000 }, async (t) => {
+  const trace = hangingInitialize(t, 250);
+  await assert.rejects(connect(trace.options), (error) => {
+    assert.ok(error instanceof McpClientError);
+    assert.equal(error.code, "TRANSPORT_ERROR");
+    assert.equal(error.requestId, "1");
+    assert.equal(error.details.reason, "REQUEST_TIMEOUT");
+    assert.equal(error.details.method, "initialize");
+    return true;
+  });
+  assert.deepEqual(trace.readTrace(), [["initialize", "1"]]);
 });
 
 test("invalid initialize results reject connect", async () => {

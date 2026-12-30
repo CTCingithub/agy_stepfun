@@ -8,14 +8,14 @@ English | [简体中文](README.zh-CN.md)
 
 ## Key Features
 
-- **Explicit `/step-worker` Gate**: StepFun MCP tools (`stepfun_delegate`, `stepfun_status`) are blocked unless the user explicitly invokes `/step-worker`. A `PreToolUse` hook (`hooks/slash-gate.mjs`) enforces this across both direct tool calls and lazy `call_mcp_tool` calls, paired with a 1-line always-on rule and an on-demand skill.
-- **Built-in Step Worker Settings Panel (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`)**:
+- **Explicit `/step-worker` Gate**: Start a line with the command or an explicit request such as `请运行 /step-worker`. Quoted examples, code fences and negations do not count. A `PreToolUse` hook covers direct and lazy `call_mcp_tool` calls. Each `full` delegation also requests one-time host confirmation.
+- **Global Desktop Step Worker Settings Panel (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`)**:
   - Open directly in the Antigravity Desktop auxiliary pane (`+` menu or `sidecar://antigravity-stepfun/stepfun_settings/ui.html`).
   - Defaults to English with a persisted **简体中文** language switcher.
   - Manage free-form **Allowed Models** tags (auto-saved immediately), synchronized **Default Model** dropdown, **Default Reasoning Effort** (`Decided by Gemini (auto)`, `Follow Step CLI default`, or `off`..`max`), **Max Concurrency** (`1..20`), and **Allowed Workspaces**.
   - Inspect log path/size and clear sanitized operational logs (`${PLUGIN_DATA}/logs/step-worker.log`, 2 MiB auto-rotation) right inside the Advanced section.
-  - Changes save to `${PLUGIN_DATA}/state/settings.json`, sync to `mcp_config.json` / `mcp.json`, and hot-reload on the next MCP call without restarting Desktop.
-- **Automatic Project Trust**: On your first `/step-worker` invocation in a new project, the hook automatically trusts the host `workspacePaths` into your allowed workspace list (`STEPFUN_AUTO_ALLOW_WORKSPACE=true` by default).
+  - With shared state, changes save to `${PLUGIN_DATA}/state/settings.json` and take effect on the next MCP call without rewriting the installed plugin. If the panel warns about private storage, changes are not visible to MCP.
+- **Automatic Project Trust**: On the first `/step-worker` call in a new project, the hook trusts the host `workspacePaths` by default (`STEPFUN_AUTO_ALLOW_WORKSPACE=true`). For `full`, add the project in Settings first.
 - **Safety & Reliability**:
   - Canonical `realpath` workspace containment checks (`PATH_NOT_ALLOWED` outside allowed roots) and explicit `profile` (`read-only`, `workspace-write`, `full`) / `approvalMode` (`deny`, `allow`) policies.
   - FIFO concurrency queue (`STEPFUN_MAX_CONCURRENCY`, default `2`, range `1..20`), serialized overlapping write locks, and an independent `stepfun_status` concurrency cap (4) so status checks bypass delegate saturation.
@@ -41,6 +41,8 @@ node package/scripts/manage-plugin.mjs install --pin-node
 ```
 
 ### Option B: Install from Source
+
+The current source is **0.1.2** (unpublished); the linked release above is **0.1.1**. This version stops rewriting the read-only plugin bundle when settings change.
 
 ```bash
 git clone git@github.com:CTCingithub/agy_stepfun.git
@@ -97,9 +99,9 @@ Open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu) or via 
 ## Verification & Release Status
 
 - **Published release**: [`v0.1.1` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
-- **Verified**:
+- **Source 0.1.2**:
   - Automated `npm run check`, `npm test`, `npm run test:integration`, `npm run bench`, and `npm run package:release` suites (against fake CLI / local harness).
-  - Linux Antigravity Desktop **Step Worker Settings** Sidecar UI and `/step-worker` slash-gate workflow.
-  - Local real `step` CLI (`0.1.8`) `stepfun_status`, `read-only`, and temporary-repo `workspace-write` smoke runs.
+  - Recheck Sidecar token/Origin handling, shared state, `/step-worker` and `full` confirmation in the target Desktop host before upgrading.
+- **Historical v0.1.1 only**: Linux Desktop settings UI, slash gate and real `step` CLI (`0.1.8`) status, read-only and temporary-repository workspace-write smoke runs.
 - **Unverified**:
   - Windows descendant-process cleanup (Job Object / process tree), isolated `full` profile execution, macOS/Windows Desktop UI, and real-account billing or credit-savings ratios.

@@ -30,6 +30,7 @@ test("settings UI retains a non-first default model through refresh and unrelate
   };
   const settings = { STEPFUN_ALLOWED_MODELS: "model-a,model-b", STEPFUN_DEFAULT_MODEL: "model-b" };
   const saves = [];
+  let hotReloaded = true;
   const context = vm.createContext({
     window: { location: { search: "" }, addEventListener() {} },
     document: {
@@ -43,7 +44,7 @@ test("settings UI retains a non-first default model through refresh and unrelate
     Headers,
     fetch: async (url, options) => {
       if (options.method === "POST") saves.push(JSON.parse(options.body));
-      return { ok: true, json: async () => url === "/api/status" ? { ok: true } : { settings } };
+      return { ok: true, json: async () => url === "/api/status" ? { ok: true } : { settings, hotReloaded } };
     }
   });
   const run = (code) => vm.runInContext(code, context);
@@ -59,9 +60,18 @@ test("settings UI retains a non-first default model through refresh and unrelate
   await run('els.defaultEffort.value = "high"; els.form.listeners.submit({ preventDefault() {} })');
   assert.equal(saves[0].STEPFUN_DEFAULT_MODEL, "model-b");
   assert.equal(saves[0].STEPFUN_DEFAULT_EFFORT, "high");
+  assert.match(byId("banner").textContent, /saved and active/);
 
   await run('applyState({ settings: { STEPFUN_ALLOWED_MODELS: "model-a,model-b", STEPFUN_DEFAULT_MODEL: "model-b:high" } })');
   await run('els.modelChips.children[1].children[1].listeners.click()');
   assert.equal(saves[1].STEPFUN_ALLOWED_MODELS, "model-a");
   assert.equal(saves[1].STEPFUN_DEFAULT_MODEL, "model-a");
+  hotReloaded = false;
+  await run('els.form.listeners.submit({ preventDefault() {} })');
+  assert.match(byId("banner").textContent, /STEPFUN_STATE_DIR/);
+  byId("uiLang").value = "zh-CN";
+  byId("uiLang").listeners.change();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saves.at(-1).STEPFUN_UI_LANG, "zh-CN");
+  assert.match(byId("banner").textContent, /MCP 不会使用这些更改/);
 });

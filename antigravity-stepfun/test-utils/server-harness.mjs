@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { TOOLS, validateMcpToolResult, validateResult } from "../contracts/index.mjs";
+import { PROTOCOL, TOOLS, validateMcpToolResult, validateResult } from "../contracts/index.mjs";
 
 export const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 export const fakeCliPath = fileURLToPath(new URL("./fake-cli.mjs", import.meta.url));
@@ -171,7 +171,7 @@ export async function initialized(t, envOverrides = {}) {
   const f = setup(t, envOverrides);
   const init = await f.client.initialize();
   assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
-  assert.deepEqual(init.result.serverInfo, { name: "antigravity-stepfun", version: "0.1.1" });
+  assert.deepEqual(init.result.serverInfo, PROTOCOL.serverInfo);
   return f;
 }
 

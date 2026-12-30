@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { PROTOCOL } from "../contracts/index.mjs";
 import { candidateRoot, makeTempDir, startServer, toolResult } from "../test-utils/helpers.mjs";
 import { pidRunning } from "../test-utils/server-harness.mjs";
 
@@ -30,7 +31,7 @@ test("MCP initialize, initialized notification, ping and tools/list use protocol
   const server = startServer(t);
   const initialized = await server.request("initialize", { protocolVersion: "2024-11-05" });
   assert.equal(initialized.serverInfo.name, "antigravity-stepfun");
-  assert.equal(initialized.serverInfo.version, "0.1.1");
+  assert.equal(initialized.serverInfo.version, PROTOCOL.serverInfo.version);
   assert.equal(initialized.protocolVersion, "2024-11-05");
   assert.deepEqual(initialized.capabilities, { tools: { listChanged: false } });
   server.notify("notifications/initialized", {});

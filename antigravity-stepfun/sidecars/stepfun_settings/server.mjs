@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -9,8 +9,10 @@ import { statusArgv } from "../../src/argv.mjs";
 import {
   DEFAULT_MAX_CONCURRENCY,
   SETTINGS_KEYS,
+  applySettingsOverrides,
   buildChildEnv,
   loadConfig,
+  readPluginBaseline,
   readSettingsOverrides,
   resolveLogFilePath,
   resolveSettingsFilePath
@@ -23,6 +25,7 @@ import { withSettingsLock } from "./settings-lock.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIND_HOST = "127.0.0.1";
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_ACTIVE_STATUS_CHECKS = 4;
 
 const DEFAULT_VALUES = Object.freeze({
   STEPFUN_ALLOWED_ROOTS: "",
@@ -102,139 +105,23 @@ function setCorsHeaders(req, res) {
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Sidecar-Token");
 }
 
-function resolveSidecarSettingsFile(options, env, pluginRoot) {
+function resolveSharedSettingsFile(options, env) {
   if (typeof options.settingsFile === "string" && options.settingsFile.trim() !== "") {
     return path.resolve(options.settingsFile.trim());
   }
-  return resolveSettingsFilePath(env) ?? path.join(pluginRoot, "settings.local.json");
+  return resolveSettingsFilePath(env);
 }
 
-function readJsonSafeSync(filePath) {
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function readMcpBaselineEnv(pluginRoot) {
-  const baseline = {};
-  for (const filename of ["mcp_config.json", "mcp.json"]) {
-    const doc = readJsonSafeSync(path.join(pluginRoot, filename));
-    const serverEnv = doc?.mcpServers?.stepfun?.env;
-    if (!isObject(serverEnv)) continue;
-    for (const key of SETTINGS_KEYS) {
-      if (typeof serverEnv[key] === "string") {
-        baseline[key] = serverEnv[key];
-      }
-    }
-    break;
-  }
-  return baseline;
-}
-
-async function writeFileAtomic(filePath, content, previousMode) {
+async function writeFileAtomic(filePath, content) {
   await mkdir(path.dirname(filePath), { recursive: true });
-  const mode = previousMode ?? statSync(filePath, { throwIfNoEntry: false })?.mode;
+  const mode = statSync(filePath, { throwIfNoEntry: false })?.mode ?? 0o600;
   const tempPath = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     await writeFile(tempPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    await chmod(tempPath, mode === undefined ? 0o600 : mode & 0o777);
+    await chmod(tempPath, mode & 0o777);
     await rename(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-function readFileSnapshot(filePath) {
-  try {
-    const mode = statSync(filePath).mode & 0o777;
-    return { existed: true, content: readFileSync(filePath, "utf8"), mode };
-  } catch (error) {
-    if (error?.code === "ENOENT") return { existed: false, content: null };
-    throw error;
-  }
-}
-
-function prepareFileWrite(filePath, content) {
-  const previous = readFileSnapshot(filePath);
-  return {
-    filePath,
-    content,
-    existed: previous.existed,
-    previousMode: previous.mode,
-    previousContent: previous.content
-  };
-}
-
-function prepareMcpConfigWrites(pluginRoot, normalizedSettings) {
-  const writes = [];
-  for (const filename of ["mcp_config.json", "mcp.json"]) {
-    const targetPath = path.join(pluginRoot, filename);
-    if (!existsSync(targetPath)) continue;
-    const previous = readFileSnapshot(targetPath);
-    if (!previous.existed) continue;
-    let doc;
-    try {
-      doc = JSON.parse(previous.content);
-    } catch {
-      continue;
-    }
-    if (!isObject(doc?.mcpServers?.stepfun)) continue;
-    const existingEnv = isObject(doc.mcpServers.stepfun.env) ? doc.mcpServers.stepfun.env : {};
-    const nextEnv = { ...existingEnv };
-    for (const key of SETTINGS_KEYS) {
-      nextEnv[key] = normalizedSettings[key];
-    }
-    doc.mcpServers.stepfun.env = nextEnv;
-    writes.push({
-      filePath: targetPath,
-      content: `${JSON.stringify(doc, null, 2)}\n`,
-      existed: previous.existed,
-      previousMode: previous.mode,
-      previousContent: previous.content,
-      filename
-    });
-  }
-  return writes;
-}
-
-async function rollbackFileWrite(write, atomicWrite) {
-  if (write.existed) {
-    await atomicWrite(write.filePath, write.previousContent, write.previousMode);
-  } else {
-    await rm(write.filePath, { force: true });
-  }
-}
-
-async function commitFileWrites(writes, atomicWrite) {
-  const applied = [];
-  try {
-    for (const write of writes) {
-      if (write.content === null) {
-        await rm(write.filePath, { force: true });
-      } else {
-        await atomicWrite(write.filePath, write.content);
-      }
-      applied.push(write);
-    }
-  } catch (error) {
-    const rollbackErrors = [];
-    for (const write of [...applied].reverse()) {
-      try {
-        await rollbackFileWrite(write, atomicWrite);
-      } catch (rollbackError) {
-        rollbackErrors.push(rollbackError);
-      }
-    }
-    if (rollbackErrors.length > 0) {
-      throw new AggregateError(
-        [error, ...rollbackErrors],
-        "Settings update failed and rollback was incomplete.",
-        { cause: error }
-      );
-    }
     throw error;
   }
 }
@@ -243,9 +130,10 @@ function resolveSidecarLogFile(options, env, settingsFile) {
   if (typeof options.logFile === "string" && options.logFile.trim() !== "") {
     return path.resolve(options.logFile.trim());
   }
-  const resolved = resolveLogFilePath(env);
+  const resolved = resolveLogFilePath(env)
+    ?? resolveLogFilePath({ PLUGIN_DATA: env.ANTIGRAVITY_EXECUTABLE_DATA_DIR });
   if (resolved) return resolved;
-  return path.join(path.dirname(settingsFile), "..", "logs", "step-worker.log");
+  return settingsFile ? path.join(path.dirname(settingsFile), "..", "logs", "step-worker.log") : null;
 }
 
 function inspectLogFiles(logFile) {
@@ -307,13 +195,8 @@ function normalizeCandidateSettings(rawInput, currentEnv, existingOverrides = {}
         ? (key === "STEPFUN_DEFAULT_MODEL" ? value : trimmed)
         : DEFAULT_VALUES[key];
     }
-    if (provided || Object.hasOwn(existingOverrides, key) || normalized[key] !== DEFAULT_VALUES[key]) {
-      if (key === "STEPFUN_STEP_BIN" && normalized[key] === "" && !provided && !Object.hasOwn(existingOverrides, key)) {
-        continue;
-      }
-      if (key === "STEPFUN_STEP_BIN" && normalized[key] === "" && !Object.hasOwn(existingOverrides, key) && currentEnv[key] === "") {
-        continue;
-      }
+    // Do not turn an inherited or auto-added value into an override on a partial save.
+    if (provided || Object.hasOwn(existingOverrides, key)) {
       persisted[key] = normalized[key];
     }
   }
@@ -382,24 +265,27 @@ export function createSettingsSidecar(options = {}) {
   const env = options.env ?? process.env;
   const pluginRoot = path.resolve(options.pluginRoot ?? path.resolve(__dirname, "../.."));
   const uiHtmlPath = path.resolve(options.uiHtmlPath ?? path.join(__dirname, "ui.html"));
-  const settingsFile = resolveSidecarSettingsFile(options, env, pluginRoot);
+  const sharedSettingsFile = resolveSharedSettingsFile(options, env);
+  const settingsFile = sharedSettingsFile
+    ?? resolveSettingsFilePath({ PLUGIN_DATA: env.ANTIGRAVITY_EXECUTABLE_DATA_DIR });
   const logFile = resolveSidecarLogFile(options, env, settingsFile);
-  const syncMcp = options.syncMcpFiles !== false;
   const atomicWrite = options.writeFileAtomic ?? writeFileAtomic;
   const runner = options.runner ?? runCliProcess;
-  const envPort = Number.parseInt(env.ANTIGRAVITY_SIDECAR_WEB_PORT || "", 10);
-  const listenPort = options.port !== undefined
-    ? options.port
-    : (Number.isFinite(envPort) ? envPort : 0);
+  const activeStatusChecks = new Set();
+  const listenPort = Number(options.port ?? env.ANTIGRAVITY_SIDECAR_WEB_PORT ?? 0);
+  if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) {
+    throw new Error("Invalid Antigravity Sidecar port.");
+  }
   const uiAuth = [
     options.token,
     env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
     env.ANTIGRAVITY_SIDECAR_AUTH_TOKEN,
     env.ANTIGRAVITY_SIDECAR_WEB_TOKEN
   ].map((value) => String(value ?? "").trim()).find(Boolean) ?? "";
+  const managedByHost = env.PLUGIN_ROOT !== undefined || env.PLUGIN_DATA !== undefined
+    || env.ANTIGRAVITY_SIDECAR_WEB_PORT !== undefined || env.ANTIGRAVITY_EXECUTABLE_DATA_DIR !== undefined;
 
   const computeState = ({ includeOverrides = true } = {}) => {
-    const mcpBaseline = readMcpBaselineEnv(pluginRoot);
     let overrideInfo = { exists: false, values: {} };
     let overrideError = null;
     if (includeOverrides) {
@@ -409,13 +295,14 @@ export function createSettingsSidecar(options = {}) {
         overrideError = error;
       }
     }
-    const settings = { ...DEFAULT_VALUES };
-    for (const key of SETTINGS_KEYS) {
-      if (typeof mcpBaseline[key] === "string" && mcpBaseline[key] !== "") settings[key] = mcpBaseline[key];
-      if (typeof env[key] === "string" && env[key] !== "") settings[key] = env[key];
-      if (typeof overrideInfo.values[key] === "string") settings[key] = overrideInfo.values[key];
+    const baseline = readPluginBaseline(env, pluginRoot);
+    const launchEnv = { ...env, ...baseline };
+    const mergedEnv = applySettingsOverrides(launchEnv, overrideInfo.values);
+    const settings = { ...DEFAULT_VALUES, ...baseline, ...overrideInfo.values };
+    if (!overrideInfo.values.STEPFUN_DEFAULT_EFFORT && baseline.STEPFUN_DEFAULT_THINKING) {
+      settings.STEPFUN_DEFAULT_EFFORT = baseline.STEPFUN_DEFAULT_THINKING;
     }
-    const mergedEnv = { ...env, ...settings };
+    delete settings.STEPFUN_DEFAULT_THINKING;
     let effective = null;
     let configError = overrideError;
     if (!configError) {
@@ -448,6 +335,7 @@ export function createSettingsSidecar(options = {}) {
       overrideValues: overrideInfo.values,
       settingsFile,
       pluginRoot,
+      launchEnv,
       mergedEnv
     };
   };
@@ -462,7 +350,11 @@ export function createSettingsSidecar(options = {}) {
   };
 
   let settingsMutationQueue = Promise.resolve();
-  const serializeSettingsMutation = (operation) => {
+  const serializeSettingsMutation = async (res, operation) => {
+    if (!settingsFile) {
+      sendJson(res, 503, { ok: false, code: "CONFIG_ERROR", error: "No writable settings directory configured." });
+      return;
+    }
     const result = settingsMutationQueue.then(() => withSettingsLock(settingsFile, operation));
     settingsMutationQueue = result.catch(() => {});
     return result;
@@ -480,6 +372,10 @@ export function createSettingsSidecar(options = {}) {
     }
     if (req.method === "GET" && (pathname === "/health" || pathname === "/healthz")) {
       sendJson(res, 200, { ok: true, service: "stepfun_settings" });
+      return;
+    }
+    if (managedByHost && !uiAuth) {
+      sendJson(res, 503, { ok: false, code: "CONFIG_ERROR", error: "The host Sidecar token is unavailable." });
       return;
     }
     setCorsHeaders(req, res);
@@ -537,7 +433,7 @@ export function createSettingsSidecar(options = {}) {
         sendJson(res, 400, { ok: false, code: "INVALID_ARGUMENT", error: error.message });
         return;
       }
-      await serializeSettingsMutation(async () => {
+      await serializeSettingsMutation(res, async () => {
         const current = computeState();
         const { normalized, persisted, error } = normalizeCandidateSettings(body, current.settings, current.overrideValues);
         if (error) {
@@ -545,7 +441,7 @@ export function createSettingsSidecar(options = {}) {
           return;
         }
         try {
-          loadConfig({ ...env, ...normalized });
+          loadConfig(applySettingsOverrides(current.launchEnv, persisted));
         } catch (configErr) {
           sendJson(res, 400, {
             ok: false,
@@ -554,10 +450,7 @@ export function createSettingsSidecar(options = {}) {
           });
           return;
         }
-        const settingsWrite = prepareFileWrite(settingsFile, `${JSON.stringify(persisted, null, 2)}\n`);
-        const mcpWrites = syncMcp ? prepareMcpConfigWrites(pluginRoot, normalized) : [];
-        await commitFileWrites([settingsWrite, ...mcpWrites], atomicWrite);
-        const syncedMcpFiles = mcpWrites.map((write) => write.filename);
+        await atomicWrite(settingsFile, `${JSON.stringify(persisted, null, 2)}\n`);
         const nextState = computeState();
         const logInfo = inspectLogFiles(logFile);
         sendJson(res, 200, {
@@ -566,8 +459,8 @@ export function createSettingsSidecar(options = {}) {
           effective: nextState.effective,
           hasOverrides: nextState.hasOverrides,
           settingsFile: nextState.settingsFile,
-          syncedMcpFiles,
-          hotReloaded: true,
+          syncedMcpFiles: [],
+          hotReloaded: Boolean(sharedSettingsFile),
           ...logInfo
         });
       });
@@ -575,10 +468,9 @@ export function createSettingsSidecar(options = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/reset") {
-      await serializeSettingsMutation(async () => {
+      await serializeSettingsMutation(res, async () => {
         const nextState = computeState({ includeOverrides: false });
-        const mcpWrites = syncMcp ? prepareMcpConfigWrites(pluginRoot, nextState.settings) : [];
-        await commitFileWrites([prepareFileWrite(settingsFile, null), ...mcpWrites], atomicWrite);
+        await rm(settingsFile, { force: true });
         const logInfo = inspectLogFiles(logFile);
         sendJson(res, 200, {
           ok: true,
@@ -586,7 +478,7 @@ export function createSettingsSidecar(options = {}) {
           effective: nextState.effective,
           hasOverrides: nextState.hasOverrides,
           settingsFile: nextState.settingsFile,
-          hotReloaded: true,
+          hotReloaded: Boolean(sharedSettingsFile),
           ...logInfo
         });
       });
@@ -594,6 +486,10 @@ export function createSettingsSidecar(options = {}) {
     }
 
     if (req.method === "POST" && pathname === "/api/logs/clear") {
+      if (!logFile) {
+        sendJson(res, 503, { ok: false, code: "CONFIG_ERROR", error: "No log directory configured." });
+        return;
+      }
       await Promise.all([
         rm(logFile, { force: true }),
         rm(`${logFile}.1`, { force: true })
@@ -609,6 +505,16 @@ export function createSettingsSidecar(options = {}) {
         sendJson(res, 200, { ok: false, code: state.configError.code, error: state.configError.message });
         return;
       }
+      if (activeStatusChecks.size >= MAX_ACTIVE_STATUS_CHECKS) {
+        sendJson(res, 429, { ok: false, code: "AUTH_CHECK_FAILED", error: "Too many authentication checks are active." });
+        return;
+      }
+      const controller = new AbortController();
+      activeStatusChecks.add(controller);
+      const onDisconnect = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.once("close", onDisconnect);
       try {
         const raw = await runner({
           command: state.effective.stepBin,
@@ -617,11 +523,14 @@ export function createSettingsSidecar(options = {}) {
           env: buildChildEnv(state.mergedEnv),
           timeoutMs: 10_000,
           maxOutputBytes: 65536,
-          maxStderrBytes: 16384
+          maxStderrBytes: 16384,
+          signal: controller.signal
         });
+        if (controller.signal.aborted) return;
         const snap = safeStatusSnapshot(parseCliOutput(raw.stdout));
         sendJson(res, 200, { ok: snap.authenticated, ...snap });
       } catch (err) {
+        if (controller.signal.aborted) return;
         if (err?.code === "CLI_EXIT_NONZERO") {
           try {
             const payload = statusPayload(parseCliOutput(err.cliOutput ?? Buffer.alloc(0)));
@@ -646,6 +555,12 @@ export function createSettingsSidecar(options = {}) {
           authenticated: false,
           code: err?.code ?? "AUTH_CHECK_FAILED"
         });
+      } finally {
+        if (controller.signal.aborted && !res.writableEnded && !res.destroyed) {
+          sendJson(res, 503, { ok: false, authenticated: false, code: "CANCELLED" });
+        }
+        res.off("close", onDisconnect);
+        activeStatusChecks.delete(controller);
       }
       return;
     }
@@ -685,6 +600,7 @@ export function createSettingsSidecar(options = {}) {
         resolve();
         return;
       }
+      for (const controller of activeStatusChecks) controller.abort();
       server.close(() => resolve());
     })
   };

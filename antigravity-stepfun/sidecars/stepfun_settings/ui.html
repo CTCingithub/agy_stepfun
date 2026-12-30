@@ -201,7 +201,7 @@
     <div class="header">
       <div>
         <h1 class="title" data-i18n="title">Step Worker Settings</h1>
-        <p class="subtitle" data-i18n="subtitle">Configure allowed models, default effort, concurrency, and workspace roots. Changes apply immediately without restarting Desktop.</p>
+        <p class="subtitle" data-i18n="subtitle">Configure models, reasoning, concurrency, and workspace roots. Shared settings apply on the next /step-worker call.</p>
       </div>
       <div class="header-controls">
         <label class="lang-picker">
@@ -281,7 +281,7 @@
         <input id="autoAllowWorkspace" type="checkbox" checked />
         <span class="checkbox-label">
           <span style="font-weight:500;font-size:12.5px;" data-i18n="autoAllowLabel">Auto-allow new project workspaces on first /step-worker</span>
-          <span class="hint" data-i18n="autoAllowHint">Automatically adds the active project workspace root when you run /step-worker in a new project.</span>
+          <span class="hint" data-i18n="autoAllowHint">Adds the current project on first read-only or workspace-write use. For full access, add the root below first.</span>
         </span>
       </label>
 
@@ -353,7 +353,7 @@
         <span id="settingsPath" class="meta-path"></span>
         <div class="actions-right">
           <button id="btnReset" type="button" data-i18n="resetBtn">Reset Overrides</button>
-          <button id="btnSave" type="submit" class="primary" data-i18n="saveBtn">Save Settings (Apply Live)</button>
+          <button id="btnSave" type="submit" class="primary" data-i18n="saveBtn">Save Settings</button>
         </div>
       </div>
     </form>
@@ -374,7 +374,7 @@
     const I18N = {
       en: {
         title: "Step Worker Settings",
-        subtitle: "Configure allowed models, default effort, concurrency, and workspace roots. Changes apply immediately without restarting Desktop.",
+        subtitle: "Configure models, reasoning, concurrency, and workspace roots. Shared settings apply on the next /step-worker call.",
         languageLabel: "Language",
         refreshBtn: "Refresh",
         checkAuthBtn: "Check Step Auth",
@@ -393,7 +393,7 @@
         maxConcurrencyLabel: "Max Concurrent Tasks",
         maxConcurrencyHint: "Range 1–20 (default 2)",
         autoAllowLabel: "Auto-allow new project workspaces on first /step-worker",
-        autoAllowHint: "Automatically adds the active project workspace root when you run /step-worker in a new project.",
+        autoAllowHint: "Adds the current project on first read-only or workspace-write use. For full access, add the root below first.",
         allowedRootsLabel: "Allowed Workspace Roots",
         addWorkspaceBtn: "+ Add Current Workspace",
         allowedRootsPlaceholder: "One absolute directory path per line or comma-separated",
@@ -417,7 +417,7 @@
         logExplain1: "<b>info</b> (default): logs request ID, tool name, status/error code, duration, and exit code. Never logs prompts, code, or tokens.",
         logExplain2: "<b>error / warn</b>: logs failures only; <b>debug</b>: includes diagnostic events; <b>silent</b>: writes no logs.",
         resetBtn: "Reset Overrides",
-        saveBtn: "Save Settings (Apply Live)",
+        saveBtn: "Save Settings",
         authIdle: "Step CLI Status: Not checked",
         authChecking: "Checking Step CLI authentication...",
         authReady: "Step CLI Ready",
@@ -430,6 +430,7 @@
         chipDefaultTitle: "Click to set as Default Model",
         chipRemoveTitle: "Remove model",
         savedMsg: "Settings saved and active immediately for future /step-worker calls.",
+        privateStateMsg: "Saved only in Sidecar data. MCP will not use these changes. Set the same STEPFUN_STATE_DIR for Sidecar and MCP.",
         modelsSavedMsg: "Allowed models and default model saved.",
         resetMsg: "Overrides cleared and baseline defaults restored.",
         logsClearedMsg: "Operational log files cleared.",
@@ -441,7 +442,7 @@
       },
       "zh-CN": {
         title: "Step Worker 设置",
-        subtitle: "在此配置允许的模型、默认推理强度、并发数与工作区根目录。保存后自动热生效，无需重启 Desktop。",
+        subtitle: "配置模型、默认推理强度、并发数与工作区根目录。共享设置将在下次调用 /step-worker 时生效。",
         languageLabel: "语言",
         refreshBtn: "刷新",
         checkAuthBtn: "检测 Step 登录状态",
@@ -460,7 +461,7 @@
         maxConcurrencyLabel: "最大并发任务数",
         maxConcurrencyHint: "范围 1–20（默认 2）",
         autoAllowLabel: "新项目首次使用 /step-worker 时自动加入允许工作区",
-        autoAllowHint: "在新项目中首次触发 /step-worker 时，自动将当前宿主工作区根目录加入白名单。",
+        autoAllowHint: "首次只读或工作区写入时自动添加当前项目。使用 full 前，请先在下方添加工作区。",
         allowedRootsLabel: "允许的工作区根目录",
         addWorkspaceBtn: "+ 添加当前工作区",
         allowedRootsPlaceholder: "每行或逗号分隔一个绝对目录路径",
@@ -484,7 +485,7 @@
         logExplain1: "<b>info</b>（默认）：记录 requestId、工具名、错误码、耗时与退出码；绝不记录提示词、代码或凭据。",
         logExplain2: "<b>error / warn</b>：仅记录失败；<b>debug</b>：包含详细诊断；<b>silent</b>：不输出任何日志。",
         resetBtn: "重置覆盖",
-        saveBtn: "保存设置（立即生效）",
+        saveBtn: "保存设置",
         authIdle: "Step CLI 状态：未检测",
         authChecking: "正在检测 Step CLI 登录状态...",
         authReady: "Step CLI 已就绪",
@@ -497,6 +498,7 @@
         chipDefaultTitle: "点击设为默认模型",
         chipRemoveTitle: "移除模型",
         savedMsg: "设置已保存并热生效（下次调用 /step-worker 即使用新配置）。",
+        privateStateMsg: "设置仅保存在 Sidecar 数据目录，MCP 不会使用这些更改。请为 Sidecar 和 MCP 配置相同的 STEPFUN_STATE_DIR。",
         modelsSavedMsg: "允许模型列表与默认模型已自动保存。",
         resetMsg: "已清除覆盖设置并恢复默认基线配置。",
         logsClearedMsg: "运维日志文件已清理。",
@@ -599,6 +601,11 @@
       els.banner.textContent = "";
     }
 
+    function showSettingsResult(data, successKey) {
+      if (data.hotReloaded === false) showBanner("err", t("privateStateMsg"));
+      else showBanner("ok", t(successKey));
+    }
+
     async function apiFetch(url, options = {}) {
       const headers = new Headers(options.headers || {});
       if (!headers.has("Content-Type") && options.body) {
@@ -671,7 +678,7 @@
         });
         allowedModelsList = splitModelsText(saved.settings?.STEPFUN_ALLOWED_MODELS || "");
         renderModelChips(saved.settings?.STEPFUN_DEFAULT_MODEL || "");
-        showBanner("ok", t("modelsSavedMsg"));
+        showSettingsResult(saved, "modelsSavedMsg");
       } catch (err) {
         allowedModelsList = prevList;
         renderModelChips(prevDefault);
@@ -857,7 +864,9 @@
       void apiFetch("/api/settings", {
         method: "POST",
         body: JSON.stringify({ STEPFUN_UI_LANG: currentLang })
-      }).catch(() => {});
+      }).then((saved) => {
+        if (saved.hotReloaded === false) showBanner("err", t("privateStateMsg"));
+      }).catch((err) => showBanner("err", `${t("saveFailPrefix")}${err.message}`));
     });
 
     els.maxConcurrencyRange.addEventListener("input", () => {
@@ -930,7 +939,7 @@
           body: JSON.stringify(payload)
         });
         applyState(saved);
-        showBanner("ok", t("savedMsg"));
+        showSettingsResult(saved, "savedMsg");
       } catch (err) {
         showBanner("err", `${t("saveFailPrefix")}${err.message}`);
       } finally {
@@ -943,7 +952,7 @@
       try {
         const reset = await apiFetch("/api/reset", { method: "POST", body: "{}" });
         applyState(reset);
-        showBanner("ok", t("resetMsg"));
+        showSettingsResult(reset, "resetMsg");
       } catch (err) {
         showBanner("err", `${t("resetFailPrefix")}${err.message}`);
       }

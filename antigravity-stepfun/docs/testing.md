@@ -5,7 +5,7 @@
 - 自动化测试只使用 fake CLI，不调用真实模型。
 - 契约测试验证 schema、运行时常量、工具顺序和生成类型同步。
 - 单元、并发、协议生命周期、重试与集成测试全部直接导入并测试唯一的 `src/` 实现。
-- `npm run package:release` 解压新生成的插件归档，按 Desktop 配置及命令行符号链接分别启动服务，检查 MCP 握手及两个工具的发现结果。
+- `npm run package:release` 解压新生成的插件归档，按 Desktop 配置及命令行符号链接启动 MCP 并检查两个工具；还导入实际打包的 Sidecar，使用临时宿主数据与 fake runner 验证鉴权、UI、状态、保存和安装目录不变。
 - 真实账号、真实模型和 Desktop UI 必须单独验收，不能由 fake 测试推断。
 
 ## 2. 命令
@@ -27,7 +27,7 @@ npm run package:release
 - `npm test`：运行 `test/*.test.mjs`（单元测试、重试策略、并发与队列控制、重叠写锁、协议与生命周期、斜杠门禁与模型/自动工作区放行、Settings Sidecar、插件生命周期管理、集成、打包入口测试）。
 - `npm run test:integration`：运行统一联调套件（契约、根测试、契约生命周期测试、SDK 全套测试、静态检查、`examples/ab/probe.mjs .` 黑盒测试矩阵）。
 - `npm run bench`：fake CLI 延迟基准回归门禁（`sequentialP95Ms <= 2000`）。
-- `npm run package:release`：执行发布门禁，检查 SDK 类型出口、归档必需文件及解压后的 MCP 与 Hook 入口，生成 `dist/` 归档与校验文件。
+- `npm run package:release`：执行发布门禁，检查 SDK 入口导入、归档必需文件及解压后的 MCP、Hook 与 Sidecar 入口，替换 `dist/` 归档与校验文件。
 
 ## 3. 静态检查覆盖
 
@@ -37,6 +37,7 @@ npm run package:release
 - `sh` / `bash` 代码块通过 `bash -n`，只检查语法不执行。
 - `docs/`、`examples/`、`rules/`、`skills/`、`hooks.json`、`plugin.json`、`mcp_config.json`、`mcp.json` 和契约 schema 的 JSON 与链接解析；`hooks/slash-gate.mjs` 语法检查。
 - `mcp-session.jsonl` 每行 JSON 解析与 contracts 校验；`tools/list` 结果必须与 `contracts/index.mjs` 的 `TOOLS` 深相等，防止旧 thinking-only fixture 通过。
+- 插件、主包、SDK 和 MCP 服务端版本一致，原生清单声明官方 v1 Schema。
 - 示例 `.mjs` 通过 `node --check`，相对导入目标存在。
 - 高置信度 token/Bearer 字面量扫描，避免示例误含真实样式凭据。
 
@@ -44,7 +45,7 @@ npm run package:release
 
 ## 4. 已验证与未验证
 
-### 已由自动化与本机采样覆盖
+### 自动化覆盖
 
 - 三个 MCP 协议版本协商与默认版本回退。
 - 工具顺序、描述和完整 inputSchema（契约 `1.3.0`），静态 fixture 与 canonical `TOOLS` 深相等。
@@ -61,17 +62,20 @@ npm run package:release
 - POSIX 进程组清理、stdout 超限、stderr 降级、超时、取消和 EOF。
 - 通用 JSON/JSONL 终态 `error` / `failed`、assistant 终止错误与认证错误映射、真实 Step 流中间错误恢复，以及超深嵌套的受控失败。
 - 请求级 config/childEnv 快照、排队与执行中热更新一致性、重试共享绝对 deadline。
-- Sidecar UI/API token 鉴权、loopback Host/Origin、boot 脚本转义、跨进程设置锁、文件权限、并发保存与回滚、刷新后默认模型保留，以及 MCP/Sidecar 共用认证状态判定。
+- Sidecar UI/API 宿主令牌鉴权、loopback Host/Origin、boot 脚本转义、跨进程设置锁、文件权限、并发保存与写失败响应、私有存储提示、状态检查并发限制与取消，以及 MCP/Sidecar 共用认证状态判定。
+- Hook 与 Sidecar 不回写安装目录、配置基线继承、部分保存、自动添加工作区与重置、无效 Hook 输入、代码示例与否定句、`full` 一次性确认且不自动添加工作区。
+- 启动器注入空工作区或部分设置时不继承另一模板的目录或推理强度；`STEPFUN_DEFAULT_THINKING` 兼容别名在 Sidecar 保存、重置与升级后保留。显式保存 `effort` 可覆盖继承的别名，同层冲突仍报错。
 - 安装目标身份与路径重叠保护、符号链接别名、自升级隔离、保留自定义 MCP 与 Hook、发布包拒绝符号链接及本地状态文件。
-- Windows 盘符与 UNC 绝对路径校验、POSIX 路径语义、MCP stdout 队列上限及活动调用取消。
-- stdout 背压时优先处理取消与 EOF、延后请求上限；SDK 有界请求历史、stdin 背压保序、写队列上限、EPIPE 与关闭冲刷。
-- Desktop 原生 `mcp_config.json` 与 Agent Plugins Spec `mcp.json` 双入口均启动同一 `src/server.mjs`；发布归档检查两个入口。
+- Windows 盘符与 UNC 绝对路径校验、模拟 Windows 原生可执行文件选择、安装器相对路径规范化、POSIX 路径语义、MCP stdout 队列上限及活动调用取消。
+- stdout 背压时优先处理取消与 EOF、延后请求上限；SDK 有界请求历史、stdin 背压保序、写队列上限、EPIPE、关闭冲刷与握手不取消。
+- 仅 `2025-03-26` 握手后的批处理、通知和逐项错误、批次数量限制；数字与字符串同值请求 ID 的独立取消。原始事件流与折叠后 stdout 分别限额；`agent_settled.failure` 优先于旧文本；拒绝前导 `@` 与 NUL。
+- 原生清单与包版本一致，Desktop 原生 `mcp_config.json` 和 Agent Plugins `mcp.json` 均启动同一 `src/server.mjs`；发布归档检查两个入口。
 
 ### 尚未验证
 
 1. **Desktop UI 安全调整复验与 macOS / Windows UI**：v0.1.1 发布版曾在 Linux 下实测 **Step Worker Settings** 面板与 `/step-worker` 门禁；当前 Sidecar 鉴权与 Origin 校验调整后仍需重新实测宿主加载方式，macOS 与 Windows 下的 UI 渲染、安装启停和宿主审批范围也待在目标系统验证。
-2. **宿主内隔离 `full` profile**：本机已通过 MCP stdio 跑通真实 `step 0.1.8`（`step-5`）的 `status`、`read-only` 与临时 Git 仓库 `workspace-write` 端到端链路；隔离容器内的 `full` profile 仍待实测。
-3. **Windows 进程树**：只验证直接子进程信号，未验证所有后代清理。
+2. **真实 Step CLI 与隔离 `full` profile**：v0.1.1 曾通过 MCP stdio 跑通真实 `step 0.1.8`（`step-5`）的 `status`、`read-only` 与临时 Git 仓库 `workspace-write`。本轮不调用真实模型；隔离容器内的 `full` profile 仍待实测。
+3. **Windows 进程树**：模拟路径测试不代表原生 Windows 启动或所有后代进程清理已验证。
 4. **额度与计费**：未测量实际扣减，不提供 Gemini 或 StepFun 节省比例。
 
 ## 5. 手动测试 `/step-worker` 斜杠命令与门禁
@@ -108,6 +112,10 @@ printf '%s\n' '{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"antigra
 
 # 6) 无关工具不带 /step-worker -> 必须返回 {"decision":"allow"}（不干扰其他工具）
 printf '%s\n' '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"lastUserInput":"读取文件"}' \
+  | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
+
+# 7) 仅离线验证审批决策，不实际执行 full -> 必须返回 decision: "force_ask"
+printf '%s\n' '{"toolCall":{"name":"stepfun_delegate","args":{"profile":"full","approvalMode":"allow"}},"lastUserInput":"/step-worker run tests"}' \
   | node ~/.gemini/config/plugins/antigravity-stepfun/hooks/slash-gate.mjs
 ```
 

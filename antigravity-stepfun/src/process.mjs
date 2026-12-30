@@ -64,6 +64,7 @@ export function runCliProcess({
   env,
   timeoutMs,
   maxOutputBytes,
+  rawStreamLimit,
   maxStderrBytes,
   signal,
   onStdoutLine,
@@ -109,7 +110,7 @@ export function runCliProcess({
     let lineRemainder = "";
     const stdoutDecoder = new StringDecoder("utf8");
     const stdoutChunks = [];
-    const maxRawStreamBytes = Math.max(maxOutputBytes * 64, 64 * 1024 * 1024);
+    const maxRawStreamBytes = rawStreamLimit ?? Math.max(maxOutputBytes * 64, 64 * 1024 * 1024);
     const maxEphemeralLineBytes = Math.max(maxOutputBytes * 16, 16 * 1024 * 1024);
     let stepStreamActive = false;
     let lineSeq = 0;
@@ -326,7 +327,8 @@ export function runCliProcess({
     const onStdoutData = guardStdout((chunk) => {
       if (stdoutOverflow) return;
       rawStdoutBytes += chunk.length;
-      if (stepStreamActive && rawStdoutBytes > maxRawStreamBytes) {
+      const rawLimit = foldStepStream ? maxRawStreamBytes : maxOutputBytes;
+      if (rawStdoutBytes > rawLimit) {
         triggerOutputOverflow();
         return;
       }

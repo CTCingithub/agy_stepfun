@@ -1,6 +1,6 @@
 # 服务端与 SDK 用法
 
-本文对齐公共契约 **1.3.0**（Result `schemaVersion: "1"`）与单一运行时。Desktop 原生模式使用 `mcp_config.json`，Agent Plugins Spec 模式使用 `mcp.json`，两者启动同一 `src/server.mjs`。
+本文对齐公共契约 **1.3.0**（Result `schemaVersion: "1"`）与单一运行时。Desktop 原生清单使用 `mcp_config.json`；声明 Agent Plugins 的可移植清单使用 `mcp.json`。两者启动同一 `src/server.mjs`。
 
 ## 1. 服务端启动与生命周期
 
@@ -17,7 +17,7 @@ node src/server.mjs
 - 用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；宿主门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径，并在新项目首次调用时按 `STEPFUN_AUTO_ALLOW_WORKSPACE` 自动放行工作区。
 - Gemini 从 `STEPFUN_ALLOWED_MODELS` 选择 `model`，并按 `effort` 策略设置推理强度（`STEPFUN_DEFAULT_EFFORT=auto` 时由 Gemini 决定；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名）。
 - `initialize`、`notifications/initialized`、`ping`、`tools/list` 和 `tools/call` 由 MCP 客户端驱动。
-- 同一 `id` 的新 `tools/call` 会在活动期间被拒绝（`-32600`），保留原活动请求。
+- 同一类型、相同值的 `id` 不可复用于活动 `tools/call`，否则返回 `-32600` 并保留原活动请求。数字 `7` 和字符串 `"7"` 可并存；[批处理](protocol.md#2-握手)仅用于协商到 `2025-03-26` 的客户端，SDK 仍逐条发送。
 - `stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）控制，超出上限的请求进入 FIFO 队列；`stepfun_status` 不受并发限制阻塞并享有独立活跃请求上限（4）。
 - 写权限 profile（`workspace-write`、`full`）在 canonical 路径存在包含关系（同目录或父子目录）时自动串行；锁与并发槽在成功、失败、取消或超时后释放。
 - 超时、取消、stdout 超限和 stdin EOF 都进入统一终止流程；子进程以 `stdio: ["ignore", "pipe", "pipe"]` 启动，不会因等待 stdin EOF 而挂起。
@@ -48,7 +48,7 @@ node src/server.mjs
 
 `PendingCall` 暴露 `requestId`、`promise` 和 `cancel(reason?)`，可直接 `await`。
 
-SDK 的 stdin 写入使用有界 FIFO 队列并响应背压；队列满时返回 `TRANSPORT_ERROR`（`details.reason: "WRITE_QUEUE_FULL"`）。已完成与已过期请求 ID 各保留最近 1024 个，用于窗口内的重复/迟到响应检测。`close()` 会按序发送待处理取消通知，再通过既有 SIGTERM/SIGKILL 机制有界退出。
+SDK 的 stdin 写入使用有界 FIFO 队列并响应背压；队列满时返回 `TRANSPORT_ERROR`（`details.reason: "WRITE_QUEUE_FULL"`）。已完成与已过期请求 ID 各保留最近 1024 个，用于窗口内的重复/迟到响应检测。`close()` 会按序取消待处理工具调用（不对 `initialize` 发送取消通知），再通过既有 SIGTERM/SIGKILL 机制有界退出。
 
 ## 3. 完整 fake CLI 示例
 

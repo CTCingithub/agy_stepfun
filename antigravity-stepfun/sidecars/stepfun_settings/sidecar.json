@@ -3,6 +3,10 @@
   "args": [
     "server.mjs"
   ],
+  "env": {
+    "STEPFUN_STATE_DIR": "${PLUGIN_DATA}/state",
+    "STEPFUN_LOG_DIR": "${PLUGIN_DATA}/logs"
+  },
   "restart_policy": "always",
   "display_name": "Step Worker Settings",
   "description": "Configure Step Worker allowed models, default effort, max concurrency, workspace roots, and logs.",

@@ -24,6 +24,10 @@ function isAssistantFailure(message) {
   return isObject(message) && (message.stopReason === "error" || typeof message.errorMessage === "string");
 }
 
+function isSettledFailure(event) {
+  return event.type === "agent_settled" && isObject(event.failure);
+}
+
 function containsAuthRequired(value, seen = new Set(), depth = 0) {
   if (typeof value === "string") return AUTH_REQUIRED_TEXT_PATTERN.test(value);
   if (value === null || typeof value !== "object" || seen.has(value)) return false;
@@ -37,7 +41,8 @@ function containsAuthRequired(value, seen = new Set(), depth = 0) {
 }
 
 function rejectCliFailure(value) {
-  if (!CLI_FAILURE_TYPES.has(value.type) && !(isAssistantEnd(value) && isAssistantFailure(value.message))) return;
+  if (!CLI_FAILURE_TYPES.has(value.type) && !isSettledFailure(value)
+    && !(isAssistantEnd(value) && isAssistantFailure(value.message))) return;
   if (containsAuthRequired(value)) {
     throw new ServiceError("AUTH_REQUIRED", "StepFun authentication is required.");
   }
@@ -90,7 +95,10 @@ function parseStepStream(values) {
   let answer = null;
   let pendingFailure = null;
   for (const event of values) {
-    if (isStepCompletion(event)) {
+    if (isSettledFailure(event)) {
+      completed = true;
+      pendingFailure = event;
+    } else if (isStepCompletion(event)) {
       completed = true;
     } else if (CLI_FAILURE_TYPES.has(event.type)) {
       pendingFailure = event;

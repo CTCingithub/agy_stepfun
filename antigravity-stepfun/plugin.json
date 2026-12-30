@@ -1,7 +1,8 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-stepfun",
   "displayName": "Step Worker",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Delegate coding tasks via /step-worker with user-configured Step CLI models, Gemini-controlled effort, and bounded concurrency.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

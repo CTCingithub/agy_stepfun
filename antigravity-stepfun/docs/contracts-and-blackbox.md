@@ -78,4 +78,4 @@ node examples/ab/probe.mjs .
 ## 4. 文档与配置一致性边界
 
 - `/step-worker` 门禁、模型白名单、`STEPFUN_AUTO_ALLOW_WORKSPACE`、Sidecar 设置热加载、FIFO 并发、重叠路径写锁与双 MCP 配置（`mcp_config.json` / `mcp.json`）均指向同一 `src/server.mjs`。
-- Linux Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁以及本机 `step` 的 `read-only` / 临时仓库 `workspace-write` 链路已完成验证；macOS/Windows Desktop UI、隔离 `full` profile、Windows 后代进程清理和实际计费仍需在目标环境单独验收。
+- v0.1.1 曾在 Linux Antigravity Desktop 和本机真实 `step` CLI 采样；v0.1.2 的宿主 UI、隔离 `full` profile、Windows 后代进程清理和实际计费仍需在目标环境单独验收，见[测试与验证边界](testing.md#4-已验证与未验证)。

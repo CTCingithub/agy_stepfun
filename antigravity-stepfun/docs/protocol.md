@@ -5,10 +5,10 @@
 - JSON-RPC 2.0 over stdio。
 - 每条消息是一行 JSON，以 `\n` 分隔；不要输出多行 pretty JSON。
 - stdout 只放协议消息，日志放 stderr。
-- 请求使用字符串或数字 `id`；通知没有 `id`，不得期待响应。
+- 请求使用字符串或数字 `id`；活动请求与取消按原始类型和值匹配，数字 `7` 与字符串 `"7"` 可同时存在。通知没有 `id`，不得期待响应。
 - 统一 Result 内的 `requestId` 始终是请求 `id` 的字符串形式。
 
-调用前置：用户必须显式输入 `/step-worker`；`stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）FIFO 调度，写权限 profile 对重叠 canonical 路径加锁，`stepfun_status` 绕过 delegate 队列。Desktop 原生模式使用 `mcp_config.json`，Agent Plugins Spec 模式使用 `mcp.json`，两者启动同一 `src/server.mjs`。
+调用前置：用户必须显式输入 `/step-worker`；`stepfun_delegate` 受 `STEPFUN_MAX_CONCURRENCY`（默认 `2`，范围 `1..20`）FIFO 调度，写权限 profile 对重叠 canonical 路径加锁，`stepfun_status` 绕过 delegate 队列。Desktop 原生清单使用 `mcp_config.json`；声明 Agent Plugins 的可移植清单使用 `mcp.json`。两者启动同一 `src/server.mjs`。
 
 完整静态会话见 `../examples/protocol/mcp-session.jsonl`。其中路径是占位示例，实际调用必须改为允许根目录内的绝对路径；fixture 的 `tools/list` 必须与 `../contracts/index.mjs` 的 `TOOLS` 深相等，delegate 示例使用 canonical `effort`。
 
@@ -23,7 +23,7 @@
 响应：
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"antigravity-stepfun","version":"0.1.1"}}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"antigravity-stepfun","version":"0.1.2"}}}
 ```
 
 随后发送初始化通知：
@@ -33,6 +33,8 @@
 ```
 
 支持的版本为 `2024-11-05`、`2025-03-26`、`2025-06-18`。缺失或不支持的请求版本返回首选版本 `2025-06-18`。`ping` 返回空结果对象。
+
+仅协商到 `2025-03-26` 且收到单独的 `notifications/initialized` 后支持 [JSON-RPC 批处理](https://modelcontextprotocol.io/specification/2025-03-26/basic#batching)。例如发送 `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]` 只返回一项 ping 结果。非空批次的响应合并为一行数组，纯通知批次无响应；进度通知仍独立发送。空数组、嵌套批次、握手前或错误版本的批次按无效请求处理。`initialize` 只能单独发送。`2025-06-18` 已移除批处理支持。
 
 ## 3. 工具发现
 
@@ -170,7 +172,7 @@ JSON-RPC 层错误用于无效请求、未知方法、重复活动 ID、超过�
 
 ## 7. 取消与关闭
 
-取消是通知，`requestId` 必须匹配活动 `tools/call` 的 `id`：
+取消是通知，`requestId` 必须匹配活动 `tools/call` 的 `id` 及其类型。接收方不得取消 `initialize`；SDK 初始化超时或关闭时会清理本地请求，而不发送取消通知：
 
 ```json
 {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"delegate-2"}}

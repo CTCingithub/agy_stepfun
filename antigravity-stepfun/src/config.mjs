@@ -2,6 +2,7 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { THINKING_LEVELS } from "../contracts/index.mjs";
 import { ServiceError } from "./errors.mjs";
+import { isRelativeExecutablePath } from "./executable-paths.mjs";
 
 export const DEFAULT_MAX_CONCURRENCY = 2;
 export const MAX_CONCURRENCY_LIMIT = 20;
@@ -20,6 +21,7 @@ export const SETTINGS_KEYS = Object.freeze([
   "STEPFUN_UI_LANG"
 ]);
 
+const LAUNCH_SETTING_KEYS = [...SETTINGS_KEYS, "STEPFUN_DEFAULT_THINKING"];
 const LOG_LEVELS = new Set(["debug", "info", "warn", "error", "silent"]);
 const UI_LANGUAGES = new Set(["en", "zh-CN"]);
 
@@ -50,34 +52,51 @@ function isExecutableFile(filePath) {
   }
 }
 
-export function resolveStepBin(rawBin, env = process.env) {
+const WINDOWS_STEP_SHIM_ERROR = "On Windows, set STEPFUN_STEP_BIN to a native step.exe instead of a .cmd/.bat shim.";
+
+function resolveWindowsStepBin(env, cwd, isExecutable) {
+  const dirs = (env.PATH ?? env.Path ?? "").split(";");
+  const userProfile = env.USERPROFILE || env.HOME;
+  if (typeof userProfile === "string" && userProfile.length > 0) {
+    dirs.push(path.win32.join(userProfile, ".stepcode", "bin"));
+  }
+  if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.length > 0) {
+    dirs.push(path.win32.join(env.LOCALAPPDATA, "stepcode", "bin"));
+  }
+
+  let foundShim = false;
+  for (const entry of dirs) {
+    const dir = entry.trim().replace(/^"(.*)"$/u, "$1");
+    if (!dir) continue;
+    const absoluteDir = path.win32.resolve(cwd, dir);
+    const native = path.win32.join(absoluteDir, "step.exe");
+    if (isExecutable(native)) return native;
+    foundShim ||= ["step.cmd", "step.bat", "step"].some((name) => isExecutable(path.win32.join(absoluteDir, name)));
+  }
+  if (foundShim) throw configError(WINDOWS_STEP_SHIM_ERROR);
+  return "step";
+}
+
+export function resolveStepBin(rawBin, env = process.env, {
+  platform = process.platform,
+  cwd = process.cwd(),
+  isExecutable = isExecutableFile
+} = {}) {
   if (rawBin !== undefined && rawBin !== "") {
     const trimmed = typeof rawBin === "string" ? rawBin.trim() : "";
     if (!trimmed) throw configError("STEPFUN_STEP_BIN must not be blank.");
-    if (trimmed !== "step") return trimmed;
+    if (trimmed !== "step") {
+      if (isRelativeExecutablePath(trimmed, platform)) {
+        throw configError("STEPFUN_STEP_BIN must be an absolute path or a bare command name.");
+      }
+      if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(trimmed)) throw configError(WINDOWS_STEP_SHIM_ERROR);
+      return trimmed;
+    }
   }
+
+  if (platform === "win32") return resolveWindowsStepBin(env, cwd, isExecutable);
 
   const pathDirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  if (process.platform === "win32") {
-    for (const dir of pathDirs) {
-      for (const name of ["step.exe", "step.cmd", "step.bat", "step"]) {
-        if (isExecutableFile(path.join(dir, name))) return "step";
-      }
-    }
-    const winCandidates = [];
-    const userProfile = env.USERPROFILE || env.HOME;
-    if (typeof userProfile === "string" && userProfile.length > 0) {
-      winCandidates.push(path.join(userProfile, ".stepcode", "bin", "step.exe"));
-    }
-    if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.length > 0) {
-      winCandidates.push(path.join(env.LOCALAPPDATA, "stepcode", "bin", "step.exe"));
-    }
-    for (const candidate of winCandidates) {
-      if (isExecutableFile(candidate)) return candidate;
-    }
-    return "step";
-  }
-
   for (const dir of pathDirs) {
     if (isExecutableFile(path.join(dir, "step"))) return "step";
   }
@@ -196,6 +215,7 @@ export function loadConfig(env = process.env) {
     );
 
     const maxOutputBytes = readInteger(env, "STEPFUN_MAX_OUTPUT_BYTES", 1048576, 1, 67108864);
+    const maxRawStreamBytes = readInteger(env, "STEPFUN_MAX_RAW_STREAM_BYTES", 64 * 1024 * 1024, maxOutputBytes, 1073741824);
     const maxStderrBytes = readInteger(env, "STEPFUN_MAX_STDERR_BYTES", 65536, 1, 16777216);
     const enableRetry = env.STEPFUN_ENABLE_RETRY === "true";
     const logLevel = env.STEPFUN_LOG_LEVEL ?? "info";
@@ -225,6 +245,7 @@ export function loadConfig(env = process.env) {
       maxTimeoutMs,
       maxConcurrency,
       maxOutputBytes,
+      maxRawStreamBytes,
       maxStderrBytes,
       enableRetry,
       logLevel,
@@ -235,6 +256,38 @@ export function loadConfig(env = process.env) {
     if (error instanceof ServiceError) throw error;
     throw configError("Invalid server configuration.");
   }
+}
+
+function stringSettings(source, keys) {
+  const settings = {};
+  for (const key of keys) {
+    if (typeof source?.[key] === "string") settings[key] = source[key];
+  }
+  return settings;
+}
+
+export function readPluginBaseline(env, pluginRoot = env.PLUGIN_ROOT) {
+  let template = {};
+  if (typeof pluginRoot === "string" && pluginRoot.trim()) {
+    const root = path.resolve(pluginRoot);
+    let filename = "mcp_config.json";
+    try {
+      const manifest = JSON.parse(readFileSync(path.join(root, "plugin.json"), "utf8"));
+      if (/^https:\/\/agent-plugins\.org\/schemas\/1\.[01]\.0\/plugin\.schema\.json$/u.test(manifest?.$schema)) {
+        filename = "mcp.json";
+      }
+    } catch {
+      // An unmanifested hook directory uses the native template.
+    }
+    try {
+      const doc = JSON.parse(readFileSync(path.join(root, filename), "utf8"));
+      const configured = doc?.mcpServers?.stepfun?.env;
+      template = stringSettings(configured, LAUNCH_SETTING_KEYS);
+    } catch {
+      // Never import roots from another launcher when the selected template is unavailable.
+    }
+  }
+  return applySettingsOverrides(template, stringSettings(env, LAUNCH_SETTING_KEYS));
 }
 
 export function resolveSettingsFilePath(env = process.env) {
@@ -309,17 +362,26 @@ export function readSettingsOverrides(settingsFile) {
     throw configError("StepFun settings file contains invalid JSON.");
   }
   validateSettingsObject(parsed);
-  const values = {};
-  for (const key of SETTINGS_KEYS) {
-    if (Object.hasOwn(parsed, key)) values[key] = parsed[key];
-  }
+  const values = stringSettings(parsed, SETTINGS_KEYS);
   return { exists: true, signature: settingsSignature(stats), values };
+}
+
+export function applySettingsOverrides(env, overrides) {
+  const merged = { ...env, ...overrides };
+  // The legacy alias belongs to the launch layer, not to a later canonical setting.
+  if (Object.hasOwn(overrides, "STEPFUN_DEFAULT_EFFORT")) delete merged.STEPFUN_DEFAULT_THINKING;
+  else if (Object.hasOwn(overrides, "STEPFUN_DEFAULT_THINKING")) delete merged.STEPFUN_DEFAULT_EFFORT;
+  return merged;
 }
 
 export function loadEffectiveConfig(env = process.env) {
   const settingsFile = resolveSettingsFilePath(env);
   const overrides = readSettingsOverrides(settingsFile);
-  const mergedEnv = overrides.exists ? { ...env, ...overrides.values } : { ...env };
+  // An injected launch environment is authoritative, including explicit empty roots.
+  // Only the native hook and Sidecar (or a host injecting no settings) need the template fallback.
+  const hasLaunchSettings = LAUNCH_SETTING_KEYS.some((key) => Object.hasOwn(env, key));
+  const baseline = hasLaunchSettings ? {} : readPluginBaseline(env);
+  const mergedEnv = applySettingsOverrides({ ...env, ...baseline }, overrides.values);
   const config = loadConfig(mergedEnv);
   return {
     config,

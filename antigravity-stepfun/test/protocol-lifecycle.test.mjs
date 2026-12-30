@@ -68,7 +68,7 @@ async function createInProcessHarness(t, { env = {}, options = {} } = {}) {
   };
   const request = async (method, params = {}, id = String(messages.length + 1)) => {
     send({ jsonrpc: "2.0", id, method, params });
-    return waitFor((message) => Object.hasOwn(message, "id") && String(message.id) === String(id));
+    return waitFor((message) => message.id === id);
   };
   const call = async (name, args = {}, id) => {
     const response = await request("tools/call", { name, arguments: args }, id);
@@ -147,6 +147,39 @@ test("duplicate active ids reject the new request and preserve the original", as
   assert.equal(original.result.structuredContent.error.code, "CANCELLED");
   assert.equal((await h.records()).length, 1);
 });
+
+for (const id of [7, "7"]) {
+  test(`active numeric and string ids stay distinct when cancelling ${typeof id} 7`, async (t) => {
+    const service = {
+      async execute(tool, _args, { requestId, signal }) {
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        return errorResult({ tool, requestId, error: cancelledError() });
+      }
+    };
+    const h = await createInProcessHarness(t, { options: { service } });
+    const call = (requestId) => h.send(rpc(requestId, "tools/call", { name: "stepfun_delegate" }));
+    call(7);
+    call("7");
+    assert.equal(h.server.activeCount, 2);
+
+    call(id);
+    const duplicate = await h.waitFor((message) => message.id === id && message.error);
+    assert.equal(duplicate.error.code, -32600);
+    assert.equal(h.server.activeCount, 2);
+
+    h.notify("notifications/cancelled", { requestId: id });
+    const cancelled = await h.waitFor((message) => message.id === id && message.result);
+    assert.equal(cancelled.result.structuredContent.error.code, "CANCELLED");
+    assert.equal(cancelled.result.structuredContent.requestId, "7");
+    assert.equal(h.server.activeCount, 1);
+
+    const otherId = id === 7 ? "7" : 7;
+    h.notify("notifications/cancelled", { requestId: otherId });
+    const other = await h.waitFor((message) => message.id === otherId && message.result);
+    assert.equal(other.result.structuredContent.error.code, "CANCELLED");
+    assert.equal(other.result.structuredContent.requestId, "7");
+  });
+}
 
 test("at most 20 delegate calls may be active simultaneously while stepfun_status still bypasses", async (t) => {
   const h = await createInProcessHarness(t, { env: { FAKE_MODE: "cancel" } });
@@ -260,45 +293,57 @@ for (const action of ["cancel", "EOF"]) {
   });
 }
 
-test("cancellation overtakes deferred calls and prevents them from starting", async (t) => {
-  const stdin = new PassThrough();
-  const callbacks = [];
-  const replies = [];
-  const stdout = new Writable({
-    highWaterMark: 1,
-    write(chunk, _encoding, callback) {
-      replies.push(JSON.parse(chunk.toString("utf8")));
-      callbacks.push(callback);
+for (const id of [7, "7"]) {
+  test(`cancellation overtakes only the matching deferred ${typeof id} id`, async (t) => {
+    const stdin = new PassThrough();
+    const callbacks = [];
+    const replies = [];
+    const stdout = new Writable({
+      highWaterMark: 1,
+      write(chunk, _encoding, callback) {
+        replies.push(JSON.parse(chunk.toString("utf8")));
+        callbacks.push(callback);
+      }
+    });
+    let attempts = 0;
+    const service = new StepFunService(loadConfig({ STEPFUN_ALLOWED_ROOTS: process.cwd() }), {
+      runner: async () => {
+        attempts += 1;
+        return { stdout: Buffer.from('{"text":"ok"}'), stderrTruncated: false, exitCode: 0 };
+      }
+    });
+    const server = createMcp({ stdin, stdout, service, stderr: new PassThrough(), endStdout: false });
+    t.after(async () => {
+      await server.close();
+      stdin.destroy();
+      stdout.destroy();
+    });
+    const call = (requestId) => `${JSON.stringify(rpc(requestId, "tools/call", {
+      name: "stepfun_delegate", arguments: { prompt: "wait", cwd: process.cwd() }
+    }))}\n`;
+    stdin.write(`${JSON.stringify(rpc("blocked", "ping"))}\n`);
+    stdin.write(call(7));
+    stdin.write(call("7"));
+    stdin.write(call(id));
+    stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } })}\n`);
+    assert.equal(server.activeCount, 0);
+    const deadline = Date.now() + 1000;
+    while (replies.length < 4 && Date.now() < deadline) {
+      if (callbacks.length > 0) callbacks.shift()();
+      await delay(5);
     }
+    assert.equal(attempts, 1);
+    assert.equal(replies.length, 4);
+    assert.equal(replies.find((message) => message.error)?.error.code, -32600);
+    const cancelled = replies.find((message) => message.id === id && message.result).result.structuredContent;
+    assert.equal(cancelled.error.code, "CANCELLED");
+    assert.equal(cancelled.meta.attempts, 0);
+    const otherId = id === 7 ? "7" : 7;
+    const other = replies.find((message) => message.id === otherId).result.structuredContent;
+    assert.equal(other.status, "ok");
+    assert.equal(other.requestId, "7");
   });
-  let attempts = 0;
-  const service = new StepFunService(loadConfig({ STEPFUN_ALLOWED_ROOTS: process.cwd() }), {
-    runner: async () => {
-      attempts += 1;
-      return { stdout: Buffer.from('{"text":"unexpected"}'), stderrTruncated: false, exitCode: 0 };
-    }
-  });
-  const server = createMcp({ stdin, stdout, service, stderr: new PassThrough(), endStdout: false });
-  t.after(async () => {
-    await server.close();
-    stdin.destroy();
-    stdout.destroy();
-  });
-  stdin.write(`${JSON.stringify(rpc("blocked", "ping"))}\n`);
-  stdin.write(`${JSON.stringify(rpc("later", "tools/call", {
-    name: "stepfun_delegate", arguments: { prompt: "wait", cwd: process.cwd() }
-  }))}\n`);
-  stdin.write('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"later"}}\n');
-  assert.equal(server.activeCount, 0);
-  const deadline = Date.now() + 1000;
-  while (replies.length < 2 && Date.now() < deadline) {
-    if (callbacks.length > 0) callbacks.shift()();
-    await delay(5);
-  }
-  assert.equal(attempts, 0);
-  assert.equal(replies[1].result.structuredContent.error.code, "CANCELLED");
-  assert.equal(replies[1].result.structuredContent.meta.attempts, 0);
-});
+}
 
 test("blocked stdout cannot accumulate an unbounded backlog of new requests", async (t) => {
   const stdin = new PassThrough();

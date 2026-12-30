@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { SETTINGS_KEYS, loadConfig } from "../src/config.mjs";
+import { isRelativeExecutablePath } from "../src/executable-paths.mjs";
 import { auditReleaseFiles, replaceDirectory, stagePluginTree } from "./release-files.mjs";
 
 const defaultSourceRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -17,6 +18,7 @@ const PUBLIC_ENV_KEYS = new Set([
   ...SETTINGS_KEYS,
   "STEPFUN_DEFAULT_THINKING",
   "STEPFUN_MAX_OUTPUT_BYTES",
+  "STEPFUN_MAX_RAW_STREAM_BYTES",
   "STEPFUN_MAX_STDERR_BYTES",
   "STEPFUN_SETTINGS_FILE",
   "STEPFUN_STATE_DIR",
@@ -217,7 +219,11 @@ async function resolveUpgradeTarget(options, { installRoot, cwd, env }) {
   return { scope: meta.scope, target: installRoot, workspaceDir: null };
 }
 
-function buildExplicitOverrides(options, { scope, workspaceDir, action }) {
+function resolveBinOverride(value, cwd) {
+  return isRelativeExecutablePath(value) ? path.resolve(cwd, value) : value;
+}
+
+function buildExplicitOverrides(options, { scope, workspaceDir, action, cwd }) {
   const envOverrides = {};
   if (options.roots !== undefined) envOverrides.STEPFUN_ALLOWED_ROOTS = options.roots;
   else if (action === "install" && scope === "workspace" && workspaceDir) {
@@ -227,12 +233,15 @@ function buildExplicitOverrides(options, { scope, workspaceDir, action }) {
   if (options.defaultModel !== undefined) envOverrides.STEPFUN_DEFAULT_MODEL = options.defaultModel;
   if (options.effort !== undefined) envOverrides.STEPFUN_DEFAULT_EFFORT = options.effort;
   if (options.concurrency !== undefined) envOverrides.STEPFUN_MAX_CONCURRENCY = options.concurrency;
-  if (options.stepBin !== undefined) envOverrides.STEPFUN_STEP_BIN = options.stepBin;
+  if (options.stepBin !== undefined) {
+    const stepBin = options.stepBin.trim();
+    envOverrides.STEPFUN_STEP_BIN = stepBin ? resolveBinOverride(stepBin, cwd) : options.stepBin;
+  }
 
   let commandOverride;
   if (options.nodeBin !== undefined) {
     if (options.nodeBin.trim() === "") throw new Error("--node-bin must not be empty.");
-    commandOverride = options.nodeBin.trim();
+    commandOverride = resolveBinOverride(options.nodeBin.trim(), cwd);
   } else if (options.pinNode) {
     commandOverride = process.execPath;
   }
@@ -268,6 +277,12 @@ export function mergeMcpDocument({ templateDoc, existingDoc, envOverrides = {}, 
   }
   for (const [key, value] of Object.entries(envOverrides)) {
     mergedEnv[key] = value;
+  }
+  const previousEnv = existingEntry?.env;
+  if (previousEnv?.STEPFUN_DEFAULT_THINKING !== undefined && previousEnv.STEPFUN_DEFAULT_EFFORT === undefined) {
+    // A new template default must not override an installation's legacy alias.
+    if (Object.hasOwn(envOverrides, "STEPFUN_DEFAULT_EFFORT")) delete mergedEnv.STEPFUN_DEFAULT_THINKING;
+    else delete mergedEnv.STEPFUN_DEFAULT_EFFORT;
   }
   mergedEntry.env = mergedEnv;
 
@@ -558,7 +573,8 @@ export async function runPluginAction(action, options = {}, {
   const { envOverrides, commandOverride } = buildExplicitOverrides(options, {
     scope,
     workspaceDir,
-    action: effectiveAction
+    action: effectiveAction,
+    cwd
   });
   const nextNative = mergeMcpDocument({
     templateDoc: templateNative,

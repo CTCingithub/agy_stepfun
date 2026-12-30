@@ -6,19 +6,20 @@
 
 ### 触发、模型与路径边界
 
-- 只有用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；`PreToolUse` 门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径。门禁不是 OS 沙箱。
+- 只有用户显式输入 `/step-worker` 后才允许调用 `stepfun_*`；`PreToolUse` 门禁覆盖直接工具与 `call_mcp_tool` 懒加载路径。行内代码、代码块、引用示例和否定句不算触发；`full` 额外请求一次性宿主确认。门禁不是 OS 沙箱。
 - Gemini 从 `STEPFUN_ALLOWED_MODELS` 选择基础模型，并设置 canonical `effort`；`thinking` / `STEPFUN_DEFAULT_THINKING` 仅为兼容别名。
 - 委派 `cwd` 必须是当前平台的绝对目录（Windows 支持盘符与 UNC），并经 `realpath` 解析后位于 `STEPFUN_ALLOWED_ROOTS` 内。
 - 白名单按路径段比较；`/allowed-evil` 不属于 `/allowed`。符号链接逃逸会被拒绝。
-- CLI 使用参数数组启动，`shell: false`，`stdio: ["ignore", "pipe", "pipe"]`，提示词位于 `--` 之后，不做 shell 拼接。
+- CLI 使用参数数组启动，`shell: false`，`stdio: ["ignore", "pipe", "pipe"]`，提示词位于 `--` 之后，不做 shell 拼接。`--` 只终止选项解析，不能阻止 Step CLI 展开 `@file`；以 `@` 开头的提示词在启动前返回 `INVALID_ARGUMENT`。请改用“审查 `src/server.mjs`”等任务描述。
 - 未配置白名单时委派失败，不隐式放开当前目录。
 - 写权限 profile（`workspace-write`、`full`）在路径存在包含关系（同目录或父子目录）时自动串行加锁。
 
 ### Settings Sidecar 与配置摘要
 
-- 配置宿主 token 后，Sidecar UI 与 API 均要求 query token 或 `X-Sidecar-Token`；按优先级取第一个非空 token，空别名不会关闭有效鉴权。未授权响应不会包含真实 token。
+- 宿主管理模式下，Sidecar UI 与 API 均要求 query token 或 `X-Sidecar-Token`；未提供有效宿主令牌时返回 503。未授权响应不会包含真实 token。
 - Sidecar 仅接受 loopback Host 与同源 Origin，不使用通配符 CORS；boot 数据经过脚本转义并禁止 Referer 泄漏。
-- Sidecar 与 Hook 共用状态目录和跨进程设置锁。新文件默认 `0600`，已有文件保留权限；保存与重置串行执行，多文件写入失败时逆序回滚。自动信任保留已有工作区，不覆盖损坏或类型错误的设置文件。
+- Sidecar 与 Hook 共用状态目录和跨进程设置锁，仅原子替换共享 `settings.json`，不回写安装目录。新文件默认 `0600`，已有文件保留权限。自动信任保留已有工作区，不覆盖损坏或类型错误的设置文件。私有存储模式不提供 MCP 热更新。
+- Sidecar 最多同时运行 4 个认证检查，超出返回 HTTP 429；请求断开或 Sidecar 关闭时取消对应检查。
 - `manage-plugin` 的安装、升级和状态摘要仅输出公开配置白名单，自定义或凭据类环境变量不会进入摘要。
 
 ### Profile 与审批
@@ -29,7 +30,7 @@
 | `workspace-write` | 增加 `edit,write` | `deny` 或 `allow` | 从不重试 |
 | `full` | 再增加 `bash,powershell` | 必须显式 `allow` | 从不重试 |
 
-`read-only` 不是 OS 沙箱；Desktop 终端沙箱不自动覆盖 MCP 派生的 `step` 子进程。仅在隔离环境中验证 `full`。
+`read-only` 不是 OS 沙箱；Desktop 终端沙箱不自动覆盖 MCP 派生的 `step` 子进程。`full` 只使用预先允许的工作区；请先在面板中添加目录，再确认委派。仅在隔离环境中验证 `full`。
 
 ### 数据与凭据
 
@@ -49,16 +50,18 @@
 | 项目 | 限制 |
 | --- | --- |
 | Node.js | 24+ |
-| prompt | 1–32000 个字符，且不能全为空白 |
+| prompt | 1–32000 个字符，不能全为空白、含 NUL 或以 `@` 开头 |
 | timeoutMs | 1000–600000，且不超过 `STEPFUN_MAX_TIMEOUT_MS` |
 | 默认超时 | 120000ms（涵盖队列等待与 CLI 执行总时长） |
 | 最大并发委派数 | `STEPFUN_MAX_CONCURRENCY` 默认 `2`，合法范围 `1..20`，超出按 FIFO 排队；`stepfun_status` 绕过 |
 | 重叠路径写锁 | `workspace-write` / `full` 对同目录或父子目录的 canonical 路径串行 |
 | 单连接活动请求上限 | `stepfun_delegate` 最多 20 个并发；`stepfun_status` 独立预留最多 4 个并发不受饱和阻断 |
 | stdout 默认上限 | 1048576 字节（流式 Step JSONL 针对折叠后的终态与最新 assistant 消息生效）；可配置范围 1–67108864 |
+| Step 原始事件流上限 | `STEPFUN_MAX_RAW_STREAM_BYTES` 默认 67108864 字节，不小于 `STEPFUN_MAX_OUTPUT_BYTES`，最大 1073741824；即使中间事件被折叠也计入 |
 | stderr 默认上限 | 65536 字节；可配置范围 1–16777216 |
 | MCP stdout 排队上限 | 4 MiB；客户端持续不读取时关闭连接并取消活动调用，避免内存无限增长 |
-| 背压期间延后请求 | 默认最多 1 MiB；继续接收取消和 EOF，不启动已取消的延后请求 |
+| 背压期间延后请求 | 默认最多 1 MiB；满额时仍优先接收单条或纯批次取消和 EOF，不启动已取消的延后请求 |
+| 未完成 MCP 批次 | 默认最多 20 个；纯取消批次不占用配额 |
 | 终止升级 | SIGTERM 后 2000ms 仍未退出则 SIGKILL |
 | 自动重试 | 默认关闭；启用后最多 2 次，且仅限明确启动前 EAGAIN/ENOMEM；所有尝试共享请求绝对 deadline |
 | 配置热更新 | 每个请求固定 config/childEnv 快照；更新只影响后续新请求，排队任务不混用新旧配置 |
@@ -111,9 +114,10 @@
 | 现象 | 检查 |
 | --- | --- |
 | Desktop 中找不到 node/step | 用 `command -v` 获取绝对路径，写入 MCP command 或 `STEPFUN_STEP_BIN`，完全重启 Desktop |
-| export 不生效 | GUI 进程可能不继承 shell；优先在 Desktop 右侧栏打开 **Step Worker Settings** 面板修改（热加载生效，无需重启），或写入当前模式的 `mcp_config.json` / `mcp.json` 后完全重启 Desktop |
+| export 不生效 | GUI 进程可能不继承 shell；检查当前清单加载的启动配置及共享设置覆盖值。使用全局 **Step Worker Settings** 面板保存后下一次调用生效；手动改 JSON 后完全重启 Desktop |
 | 并发数调整未生效 | 检查 `STEPFUN_MAX_CONCURRENCY` 是否在 `1..20` 内；通过 **Step Worker Settings** 面板保存会在下一次调用生效，手动改 JSON 需完全重启 Desktop |
-| delegate 返回 PATH_NOT_ALLOWED | `cwd` 是否绝对、存在、realpath 后仍在白名单内；新项目首次使用 `/step-worker` 默认自动加入（`STEPFUN_AUTO_ALLOW_WORKSPACE=true`），也可在 **Step Worker Settings** 面板中维护 |
+| delegate 返回 PATH_NOT_ALLOWED | `cwd` 是否绝对、存在、realpath 后仍在白名单内；新项目首次只读或工作区写入默认自动加入（`STEPFUN_AUTO_ALLOW_WORKSPACE=true`）；`full` 需预先在 **Step Worker Settings** 面板添加 |
+| 设置面板返回 503 或提示私有存储 | 分别检查宿主令牌是否可用、`${PLUGIN_DATA}` 是否展开、`STEPFUN_STATE_DIR` 是否指向 MCP 和 Sidecar 共享的目录；不要将插件安装目录用作数据目录 |
 | 返回 CLI_NOT_FOUND | 可执行文件路径、权限、Desktop 用户 PATH（自动探测 POSIX 与 Windows 常见安装路径，仍找不到可设 `STEPFUN_STEP_BIN`） |
 | 返回 AUTH_REQUIRED | 在真实终端运行 `step login` 后重试 status；不要粘贴认证输出 |
 | status 成功但模型调用失败 | status 只证明 CLI 可报告状态，不证明模型、额度或计费通道可用 |
@@ -127,7 +131,7 @@
 
 ## 6. 未验证边界
 
-- macOS / Windows 下的 Antigravity Desktop UI 与宿主审批交互（Linux **Step Worker Settings** 面板与 `/step-worker` 门禁已完成实测）。
+- v0.1.2 在 Antigravity Desktop 中的 Sidecar 鉴权、共享状态、斜杠门禁与宿主审批交互（含 macOS / Windows）。v0.1.1 的 Linux Desktop 实测不代替本次验收。
 - 隔离环境下的 `full` profile 真实执行。
 - Windows 子进程树彻底清理。
 - 真实账号下的实际额度、计费来源和任何节省比例。

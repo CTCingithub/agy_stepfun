@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { autoAllowWorkspaces } from "../hooks/slash-gate.mjs";
 import { createSettingsSidecar } from "../sidecars/stepfun_settings/server.mjs";
 import { withSettingsLock } from "../sidecars/stepfun_settings/settings-lock.mjs";
-import { loadConfig } from "../src/config.mjs";
+import { loadConfig, loadEffectiveConfig } from "../src/config.mjs";
 import { ServiceError } from "../src/errors.mjs";
 import { createMcp } from "../src/server.mjs";
 import { StepFunService } from "../src/service.mjs";
@@ -35,6 +36,204 @@ function requestWithHost(port, host, token, requestPath = "/api/settings") {
     req.on("error", reject);
   });
 }
+
+test("host state overrides the installed baseline without rewriting the plugin", async (t) => {
+  const work = await makeTempDir(t, "sidecar-host-state-");
+  const pluginRoot = path.join(work, "plugin");
+  const project = path.join(work, "project");
+  await Promise.all([mkdir(pluginRoot), mkdir(project)]);
+  const template = JSON.stringify({
+    mcpServers: { stepfun: { env: {
+      STEPFUN_ALLOWED_ROOTS: project,
+      STEPFUN_ALLOWED_MODELS: "model-a,model-b",
+      STEPFUN_DEFAULT_MODEL: "model-b",
+      STEPFUN_DEFAULT_EFFORT: "low",
+      STEPFUN_MAX_CONCURRENCY: "3"
+    } } }
+  });
+  for (const name of ["mcp_config.json", "mcp.json"]) {
+    await writeFile(path.join(pluginRoot, name), template);
+  }
+  const token = "test-host-token";
+  const env = { PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: path.join(work, "data") };
+  const initial = loadEffectiveConfig(env).config;
+  assert.equal(initial.maxConcurrency, 3);
+  assert.equal(initial.defaultModel, "model-b");
+  assert.equal(initial.defaultEffort, "low");
+  const extraRoot = path.join(work, "second");
+  await mkdir(extraRoot);
+  const sidecar = createSettingsSidecar({ pluginRoot, env, token });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const base = `http://127.0.0.1:${port}/api`;
+  const headers = { "X-Sidecar-Token": token };
+  const saved = await fetch(`${base}/settings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ STEPFUN_DEFAULT_EFFORT: "high", STEPFUN_MAX_CONCURRENCY: "6" })
+  });
+  assert.equal(saved.status, 200);
+  const changed = loadEffectiveConfig(env).config;
+  assert.equal(changed.defaultEffort, "high");
+  assert.equal(changed.maxConcurrency, 6);
+  assert.deepEqual(changed.allowedRoots, [project]);
+  await autoAllowWorkspaces({ workspacePaths: [extraRoot] }, env);
+  assert.deepEqual(loadEffectiveConfig(env).config.allowedRoots, [project, extraRoot]);
+  const reset = await fetch(`${base}/reset`, { method: "POST", headers });
+  assert.equal(reset.status, 200);
+  assert.deepEqual(loadEffectiveConfig(env).config, initial);
+  for (const name of ["mcp_config.json", "mcp.json"]) {
+    assert.equal(await readFile(path.join(pluginRoot, name), "utf8"), template);
+  }
+});
+
+test("injected launcher settings never inherit another template's roots or effort", async (t) => {
+  const pluginRoot = await makeTempDir(t, "launcher-settings-");
+  const env = { PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: path.join(pluginRoot, "data") };
+  const writeTemplate = (name, settings) => writeFile(path.join(pluginRoot, name), JSON.stringify({
+    mcpServers: { stepfun: { env: settings } }
+  }));
+  await writeTemplate("mcp_config.json", { STEPFUN_ALLOWED_ROOTS: pluginRoot, STEPFUN_DEFAULT_EFFORT: "auto" });
+  const empty = loadEffectiveConfig({ ...env, STEPFUN_ALLOWED_ROOTS: "", STEPFUN_DEFAULT_EFFORT: "" }).config;
+  assert.deepEqual(empty.allowedRoots, []);
+  assert.equal(empty.effortMode, "cli");
+  const partial = loadEffectiveConfig({ ...env, STEPFUN_STEP_BIN: fakeStep }).config;
+  assert.deepEqual(partial.allowedRoots, []);
+  assert.equal(partial.effortMode, "cli");
+  const alias = loadEffectiveConfig({ ...env, STEPFUN_DEFAULT_THINKING: "low" }).config;
+  assert.deepEqual(alias.allowedRoots, []);
+  assert.equal(alias.defaultEffort, "low");
+  assert.throws(() => loadEffectiveConfig({ ...env, STEPFUN_DEFAULT_THINKING: "low", STEPFUN_DEFAULT_EFFORT: "high" }),
+    { code: "CONFIG_ERROR" });
+});
+
+test("template fallback follows the declared manifest rather than trusting the other launcher", async (t) => {
+  const pluginRoot = await makeTempDir(t, "manifest-fallback-");
+  const env = { PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: path.join(pluginRoot, "data") };
+  const native = "https://antigravity.google/schemas/v1/plugin.json";
+  const portable = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+  const manifest = (schema) => writeFile(path.join(pluginRoot, "plugin.json"), JSON.stringify({ $schema: schema }));
+  const writeTemplate = (name, settings) => writeFile(path.join(pluginRoot, name), JSON.stringify({
+    mcpServers: { stepfun: { env: settings } }
+  }));
+  await writeTemplate("mcp_config.json", { STEPFUN_ALLOWED_ROOTS: pluginRoot, STEPFUN_DEFAULT_EFFORT: "auto" });
+  await writeTemplate("mcp.json", { STEPFUN_DEFAULT_THINKING: "low" });
+  await manifest(portable);
+  const portableConfig = loadEffectiveConfig(env).config;
+  assert.deepEqual(portableConfig.allowedRoots, []);
+  assert.equal(portableConfig.defaultEffort, "low");
+  await manifest(native);
+  assert.deepEqual(loadEffectiveConfig(env).config.allowedRoots, [pluginRoot]);
+  await writeFile(path.join(pluginRoot, "mcp_config.json"), "invalid JSON");
+  assert.deepEqual(loadEffectiveConfig(env).config.allowedRoots, []);
+});
+
+test("Sidecar displays, saves and resets a native template using the effort alias", async (t) => {
+  const pluginRoot = await makeTempDir(t, "alias-template-");
+  await writeFile(path.join(pluginRoot, "mcp_config.json"), JSON.stringify({
+    mcpServers: { stepfun: { env: { STEPFUN_DEFAULT_THINKING: "low" } } }
+  }));
+  const env = { PLUGIN_ROOT: pluginRoot, PLUGIN_DATA: path.join(pluginRoot, "data") };
+  const sidecar = createSettingsSidecar({ pluginRoot, env, token: "test-host-token" });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const headers = { "X-Sidecar-Token": "test-host-token" };
+  const base = `http://127.0.0.1:${port}/api`;
+  const initial = await (await fetch(`${base}/settings`, { headers })).json();
+  assert.equal(initial.settings.STEPFUN_DEFAULT_EFFORT, "low");
+  assert.equal(loadEffectiveConfig(env).config.defaultEffort, "low");
+  const saved = await fetch(`${base}/settings`, {
+    method: "POST", headers, body: JSON.stringify({ STEPFUN_MAX_CONCURRENCY: "5" })
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).effective.defaultEffort, "low");
+  const reset = await (await fetch(`${base}/reset`, { method: "POST", headers })).json();
+  assert.equal(reset.effective.defaultEffort, "low");
+  assert.equal(loadEffectiveConfig(env).config.defaultEffort, "low");
+
+  await writeFile(path.join(pluginRoot, "mcp_config.json"), JSON.stringify({
+    mcpServers: { stepfun: { env: { STEPFUN_DEFAULT_EFFORT: "auto", STEPFUN_DEFAULT_THINKING: "low" } } }
+  }));
+  const conflict = await (await fetch(`${base}/settings`, { headers })).json();
+  assert.equal(conflict.configError?.code, "CONFIG_ERROR");
+  assert.throws(() => loadEffectiveConfig(env), { code: "CONFIG_ERROR" });
+  const corrected = await fetch(`${base}/settings`, {
+    method: "POST", headers, body: JSON.stringify({ STEPFUN_DEFAULT_EFFORT: "high" })
+  });
+  assert.equal(corrected.status, 200);
+  assert.equal((await corrected.json()).effective.defaultEffort, "high");
+  assert.equal(loadEffectiveConfig(env).config.defaultEffort, "high");
+});
+
+test("an explicit canonical effort overrides an inherited alias but not a conflicting launch pair", async (t) => {
+  const work = await makeTempDir(t, "effort-override-");
+  const env = {
+    PLUGIN_DATA: work,
+    STEPFUN_DEFAULT_THINKING: "low"
+  };
+  const sidecar = createSettingsSidecar({ pluginRoot: work, env, token: "test-host-token" });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const url = `http://127.0.0.1:${port}/api/settings`;
+  const headers = { "X-Sidecar-Token": "test-host-token" };
+  const save = () => fetch(url, {
+    method: "POST", headers, body: JSON.stringify({ STEPFUN_DEFAULT_EFFORT: "high" })
+  });
+  assert.equal((await save()).status, 200);
+  assert.equal((await (await save()).json()).effective.defaultEffort, "high");
+  assert.equal(loadEffectiveConfig(env).config.defaultEffort, "high");
+  assert.throws(() => loadEffectiveConfig({ ...env, PLUGIN_DATA: path.join(work, "other"), STEPFUN_DEFAULT_EFFORT: "medium" }),
+    { code: "CONFIG_ERROR" });
+});
+
+test("managed sidecar requires a host token and never falls back to writing the bundle", async (t) => {
+  const work = await makeTempDir(t, "sidecar-managed-");
+  const env = {
+    PLUGIN_ROOT: work,
+    PLUGIN_DATA: path.join(work, "data"),
+    ANTIGRAVITY_SIDECAR_UI_TOKEN: " ",
+    ANTIGRAVITY_SIDECAR_WEB_PORT: "0"
+  };
+  const sidecar = createSettingsSidecar({ pluginRoot: work, env });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const base = `http://127.0.0.1:${port}`;
+  assert.equal((await fetch(`${base}/health`)).status, 200);
+  for (const route of ["/ui.html", "/api/settings", "/api/status"]) {
+    const response = await fetch(`${base}${route}`);
+    assert.equal(response.status, 503);
+    assert.equal((await response.text()).includes("test-host-token"), false);
+  }
+  for (const route of ["/api/settings", "/api/reset", "/api/logs/clear"]) {
+    const response = await fetch(`${base}${route}`, { method: "POST", body: "{}" });
+    assert.equal(response.status, 503);
+    await response.arrayBuffer();
+  }
+  assert.deepEqual(await readdir(work), []);
+});
+
+test("standalone Sidecar data is writable without claiming MCP hot reload", async (t) => {
+  const work = await makeTempDir(t, "sidecar-private-");
+  const data = path.join(work, "data");
+  const token = "test-sidecar-token";
+  const sidecar = createSettingsSidecar({
+    pluginRoot: work,
+    env: { ANTIGRAVITY_EXECUTABLE_DATA_DIR: data, ANTIGRAVITY_SIDECAR_UI_TOKEN: token }
+  });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const response = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: "POST",
+    headers: { "X-Sidecar-Token": token },
+    body: JSON.stringify({ STEPFUN_MAX_CONCURRENCY: "5" })
+  });
+  assert.equal(response.status, 200);
+  const state = await response.json();
+  assert.equal(state.settingsFile, path.join(data, "state", "settings.json"));
+  assert.equal(state.hotReloaded, false);
+  assert.equal(state.effective.maxConcurrency, 5);
+  assert.deepEqual(await readdir(work), ["data"]);
+});
 
 test("settings sidecar validates inputs, enforces token auth, persists settings, and exposes safe status", async (t) => {
   const work = await makeTempDir(t, "sidecar-work-");
@@ -190,12 +389,12 @@ test("settings sidecar validates inputs, enforces token auth, persists settings,
   assert.equal(saved.effective.defaultModel, "step-5");
   assert.equal(saved.effective.defaultEffort, "high");
   assert.equal(saved.effective.maxConcurrency, 5);
-  assert.deepEqual(saved.syncedMcpFiles, ["mcp_config.json", "mcp.json"]);
+  assert.deepEqual(saved.syncedMcpFiles, []);
 
-  const mirroredNative = JSON.parse(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"));
-  assert.equal(mirroredNative.mcpServers.stepfun.command, "node");
-  assert.equal(mirroredNative.mcpServers.stepfun.env.STEPFUN_MAX_CONCURRENCY, "5");
-  assert.equal(mirroredNative.mcpServers.stepfun.env.STEPFUN_STATE_DIR, "${PLUGIN_DATA}/state");
+  const native = JSON.parse(await readFile(path.join(pluginDir, "mcp_config.json"), "utf8"));
+  assert.equal(native.mcpServers.stepfun.command, "node");
+  assert.equal(native.mcpServers.stepfun.env.STEPFUN_MAX_CONCURRENCY, "2");
+  assert.equal(native.mcpServers.stepfun.env.STEPFUN_STATE_DIR, "${PLUGIN_DATA}/state");
 
   const statusRes = await fetch(`${baseUrl}/api/status`, { headers: { "X-Sidecar-Token": "unit-ui-secret" } });
   assert.equal(statusRes.status, 200);
@@ -204,7 +403,7 @@ test("settings sidecar validates inputs, enforces token auth, persists settings,
   assert.deepEqual(statusJson.status, { status: "ready", provider: "step", authType: "oauth" });
 });
 
-test("sidecar selects the first nonblank token and permits access when all are blank", async (t) => {
+test("standalone sidecar selects the first nonblank token and permits access when all are blank", async (t) => {
   const work = await makeTempDir(t, "sidecar-tokens-");
   const aliases = {
     ANTIGRAVITY_SIDECAR_UI_TOKEN: " ui ",
@@ -222,7 +421,6 @@ test("sidecar selects the first nonblank token and permits access when all are b
       const sidecar = createSettingsSidecar({
         pluginRoot: work,
         settingsFile: path.join(work, "settings.json"),
-        syncMcpFiles: false,
         token,
         env
       });
@@ -243,7 +441,6 @@ test("sidecar boot data cannot break out of the script element", async (t) => {
   const token = "unit-</script><script>alert(1)</script>-secret";
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile: path.join(work, "settings.json"),
     token
   });
@@ -267,7 +464,6 @@ test("sidecar rejects unknown auth status with the same code as MCP", async (t) 
   const runner = async () => raw;
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile: path.join(work, "settings.json"),
     env: { PATH: process.env.PATH, HOME: process.env.HOME, STEPFUN_STEP_BIN: fakeStep },
     runner
@@ -295,7 +491,6 @@ test("sidecar preserves AUTH_REQUIRED for nonzero CLI error events", async (t) =
   const work = await makeTempDir(t, "sidecar-nonzero-auth-");
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile: path.join(work, "settings.json"),
     env: { PATH: process.env.PATH, HOME: process.env.HOME, STEPFUN_STEP_BIN: fakeStep },
     runner: async () => {
@@ -314,6 +509,37 @@ test("sidecar preserves AUTH_REQUIRED for nonzero CLI error events", async (t) =
   });
 });
 
+test("Sidecar limits authentication processes and aborts them on shutdown", { timeout: 5000 }, async (t) => {
+  const work = await makeTempDir(t, "sidecar-status-lifecycle-");
+  const fourStarted = Promise.withResolvers();
+  const signals = [];
+  const sidecar = createSettingsSidecar({
+    pluginRoot: work,
+    settingsFile: path.join(work, "settings.json"),
+    env: {},
+    runner: ({ signal }) => new Promise((resolve) => {
+      signals.push(signal);
+      if (signals.length === 4) fourStarted.resolve();
+      const finish = () => resolve({ stdout: Buffer.from('{"status":"ready"}') });
+      signal?.addEventListener("abort", finish, { once: true });
+      setTimeout(finish, 500).unref();
+    })
+  });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const url = `http://127.0.0.1:${port}/api/status`;
+  const requests = Array.from({ length: 4 }, () => fetch(url, { headers: { Connection: "close" } }).then((res) => res.json()));
+  await fourStarted.promise;
+  const extra = await fetch(url, { headers: { Connection: "close" } });
+  assert.equal(extra.status, 429);
+  await extra.arrayBuffer();
+  await sidecar.close();
+  await Promise.all(requests);
+  assert.equal(signals.length, 4);
+  assert.ok(signals.every((signal) => signal.aborted));
+  assert.ok((await Promise.all(requests)).every((response) => response.code === "CANCELLED"));
+});
+
 test("concurrent sidecar saves preserve partial updates", async (t) => {
   const work = await makeTempDir(t, "sidecar-concurrent-save-");
   const settingsFile = path.join(work, "settings.json");
@@ -324,7 +550,6 @@ test("concurrent sidecar saves preserve partial updates", async (t) => {
   let writes = 0;
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, STEPFUN_STEP_BIN: fakeStep },
     writeFileAtomic: async (filePath, content) => {
@@ -419,41 +644,30 @@ test("a live ticket is never reclaimed while its owner is choosing or writing", 
   assert.equal(entered, true);
 });
 
-test("sidecar instances exclude each other through partial writes and rollback", { timeout: 5000 }, async (t) => {
+test("sidecar instances serialize saves even if the first writer fails", { timeout: 5000 }, async (t) => {
   const work = await makeTempDir(t, "sidecar-instances-");
   const settingsFile = path.join(work, "settings.json");
   const original = { STEPFUN_MAX_CONCURRENCY: "2" };
   await writeFile(settingsFile, JSON.stringify(original));
   await cp(path.join(candidateRoot, "mcp_config.json"), path.join(work, "mcp_config.json"));
-  const partial = Promise.withResolvers();
+  const started = Promise.withResolvers();
   const failWrite = Promise.withResolvers();
-  const rollback = Promise.withResolvers();
-  const finishRollback = Promise.withResolvers();
-  let firstWrite = true;
   const first = createSettingsSidecar({
     pluginRoot: work,
     settingsFile,
     env: {},
     writeFileAtomic: async (filePath, content) => {
-      if (filePath !== settingsFile) throw new Error("injected MCP write failure");
-      if (firstWrite) {
-        firstWrite = false;
-        await writeFile(filePath, content);
-        partial.resolve();
-        await failWrite.promise;
-      } else {
-        rollback.resolve();
-        await finishRollback.promise;
-        await writeFile(filePath, content);
-      }
+      assert.equal(filePath, settingsFile);
+      started.resolve();
+      await failWrite.promise;
+      throw new Error("injected settings write failure");
     }
   });
-  const second = createSettingsSidecar({ pluginRoot: work, settingsFile, syncMcpFiles: false, env: {} });
+  const second = createSettingsSidecar({ pluginRoot: work, settingsFile, env: {} });
   const a = await first.start();
   const b = await second.start();
   t.after(async () => {
     failWrite.resolve();
-    finishRollback.resolve();
     await Promise.all([first.close(), second.close()]);
   });
   const save = (port, body) => fetch(`http://127.0.0.1:${port}/api/settings`, {
@@ -462,7 +676,7 @@ test("sidecar instances exclude each other through partial writes and rollback",
   });
 
   const firstSave = save(a.port, { STEPFUN_MAX_CONCURRENCY: "5" });
-  await partial.promise;
+  await started.promise;
   const secondStarted = once(second.server, "request");
   let secondFinished = false;
   const secondSave = save(b.port, { STEPFUN_DEFAULT_EFFORT: "high" }).then((response) => {
@@ -472,11 +686,8 @@ test("sidecar instances exclude each other through partial writes and rollback",
   await secondStarted;
   await delay(40);
   assert.equal(secondFinished, false);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), original);
   failWrite.resolve();
-  await rollback.promise;
-  await delay(40);
-  assert.equal(secondFinished, false);
-  finishRollback.resolve();
 
   const [failed, saved] = await Promise.all([firstSave, secondSave]);
   assert.equal(failed.status, 500);
@@ -515,7 +726,7 @@ test("POSIX sidecar writes private new files and retains existing modes", posixO
   await save("4");
 });
 
-test("sidecar rolls back every settings file after a later write fails", async (t) => {
+test("failed state writes leave existing settings and installed configs untouched", async (t) => {
   const work = await makeTempDir(t, "sidecar-write-rollback-");
   const pluginDir = path.join(work, "plugin");
   const stateDir = path.join(work, "state");
@@ -532,20 +743,19 @@ test("sidecar rolls back every settings file after a later write fails", async (
   const originalMcpConfig = await readFile(mcpConfigFile, "utf8");
   const originalMcp = await readFile(mcpFile, "utf8");
 
-  let failureInjected = false;
+  let failNext = true;
   const sidecar = createSettingsSidecar({
     pluginRoot: pluginDir,
     settingsFile,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, STEPFUN_STEP_BIN: fakeStep },
-    writeFileAtomic: async (filePath, content, mode) => {
-      if (!failureInjected && filePath === mcpFile) {
-        failureInjected = true;
+    writeFileAtomic: async (filePath, content) => {
+      assert.equal(filePath, settingsFile);
+      if (failNext) {
+        failNext = false;
         throw new Error("injected settings write failure");
       }
-      await mkdir(path.dirname(filePath), { recursive: true });
-      await writeFile(filePath, content, "utf8");
-      if (mode !== undefined) await chmod(filePath, mode);
-      if (filePath === settingsFile && !failureInjected) await chmod(filePath, 0o600);
+      await writeFile(`${filePath}.new`, content, { flag: "wx", mode: 0o600 });
+      await rename(`${filePath}.new`, filePath);
     }
   });
   const { port } = await sidecar.start();
@@ -559,7 +769,6 @@ test("sidecar rolls back every settings file after a later write fails", async (
   const failedResponse = await save();
   assert.equal(failedResponse.status, 500);
   const failedBody = await failedResponse.text();
-  assert.equal(failureInjected, true);
   assert.equal(JSON.parse(failedBody).ok, false);
   assert.equal(failedBody.includes("injected settings write failure"), false);
   assert.equal(await readFile(settingsFile, "utf8"), originalSettings);
@@ -572,27 +781,30 @@ test("sidecar rolls back every settings file after a later write fails", async (
   const retry = await retryResponse.json();
   assert.equal(retry.ok, true);
   assert.equal(retry.effective.maxConcurrency, 5);
-  assert.deepEqual(retry.syncedMcpFiles, ["mcp_config.json", "mcp.json"]);
+  assert.deepEqual(retry.syncedMcpFiles, []);
 
   const settingsBeforeReset = await readFile(settingsFile, "utf8");
   const mcpConfigBeforeReset = await readFile(mcpConfigFile, "utf8");
   const mcpBeforeReset = await readFile(mcpFile, "utf8");
-  failureInjected = false;
-  const reset = () => fetch(`http://127.0.0.1:${port}/api/reset`, {
-    method: "POST",
-    body: "{}"
-  });
+  const reset = async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/reset`, { method: "POST" });
+    return { status: response.status, body: await response.json() };
+  };
+  await rm(settingsFile);
+  await mkdir(settingsFile);
+  await writeFile(path.join(settingsFile, "keep"), "unchanged");
   const failedReset = await reset();
   assert.equal(failedReset.status, 500);
-  await failedReset.arrayBuffer();
-  assert.equal(await readFile(settingsFile, "utf8"), settingsBeforeReset);
-  if (process.platform !== "win32") assert.equal(await fileMode(settingsFile), 0o640);
+  assert.equal(await readFile(path.join(settingsFile, "keep"), "utf8"), "unchanged");
+  await rm(settingsFile, { recursive: true });
+  await writeFile(settingsFile, settingsBeforeReset);
+
   assert.equal(await readFile(mcpConfigFile, "utf8"), mcpConfigBeforeReset);
   assert.equal(await readFile(mcpFile, "utf8"), mcpBeforeReset);
 
   const successfulReset = await reset();
   assert.equal(successfulReset.status, 200);
-  assert.equal((await successfulReset.json()).hasOverrides, false);
+  assert.equal(successfulReset.body.hasOverrides, false);
   await assert.rejects(readFile(settingsFile, "utf8"), { code: "ENOENT" });
 });
 
@@ -604,7 +816,6 @@ test("MCP server hot-reloads settings saved by the sidecar without restart", asy
 
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile: path.join(stateDir, "settings.json")
   });
   const { port } = await sidecar.start();
@@ -702,7 +913,6 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
 
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    syncMcpFiles: false,
     settingsFile: path.join(stateDir, "settings.json"),
     env: {
       PATH: process.env.PATH,

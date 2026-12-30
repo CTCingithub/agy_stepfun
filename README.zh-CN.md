@@ -8,14 +8,14 @@
 
 ## 核心特性
 
-- **显式 `/step-worker` 门禁控制**：未显式输入 `/step-worker` 时，禁止调用 `stepfun_delegate` 和 `stepfun_status`。通过 `PreToolUse` 钩子（`hooks/slash-gate.mjs`）同时拦截直连工具与懒加载 `call_mcp_tool` 调用，并配合单行常驻规则与按需加载的 Skill 控制上下文开销。
-- **内置 Step Worker Settings 侧边栏面板（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`）**：
+- **显式 `/step-worker` 门禁控制**：请在行首输入命令或明确请求（如 `请运行 /step-worker`）。引用示例、代码块和否定句不算调用。`PreToolUse` 钩子同时检查直连工具和 `call_mcp_tool` 懒加载调用；每次 `full` 委派还会请求宿主一次性确认。
+- **全局 Desktop 安装内置 Step Worker Settings 侧边栏面板（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`）**：
   - 可在 Antigravity Desktop 右侧辅助栏（`+` 菜单或 `sidecar://antigravity-stepfun/stepfun_settings/ui.html`）直接打开。
   - 默认界面为英文，支持一键切换 **简体中文** 并持久化语言偏好。
   - 支持自由添加 **允许的模型（Allowed Models）** 标签（增删即自动保存）、同步 **默认模型（Default Model）** 下拉列表、配置 **默认推理强度（Default Reasoning Effort）**（含 `由 Gemini 决定 (auto)`、`跟随 Step CLI 默认` 及 `off`..`max`）、调整 **最大并发数（Max Concurrency，1..20）** 与管理允许的工作区目录。
   - 可在 **高级选项** 中查看日志路径与大小，并一键清理脱敏运维日志（`${PLUGIN_DATA}/logs/step-worker.log`，达 2 MiB 自动轮转）。
-  - 保存后写入 `${PLUGIN_DATA}/state/settings.json` 并同步到 `mcp_config.json` / `mcp.json`，`src/server.mjs` 在下一次调用时热加载生效，无需重启 Desktop。
-- **新项目自动信任工作区**：在新项目首次使用 `/step-worker` 时，Hook 会自动将宿主传入的 `workspacePaths` 加入允许工作区列表（由 `STEPFUN_AUTO_ALLOW_WORKSPACE` 控制，默认开启）。
+  - 使用共享存储时，仅写入 `${PLUGIN_DATA}/state/settings.json`，下一次 MCP 调用生效，不改写插件安装目录。若面板提示私有存储，修改不会同步到 MCP。
+- **新项目自动信任工作区**：首次使用 `/step-worker` 时，Hook 默认将宿主传入的 `workspacePaths` 加入允许列表（`STEPFUN_AUTO_ALLOW_WORKSPACE=true`）。`full` 不自动添加目录，请先在设置面板中添加。
 - **安全与稳定性保障**：
   - 使用 `realpath` 校验工作区路径边界（白名单外返回 `PATH_NOT_ALLOWED`），支持 `read-only`、`workspace-write`、`full` 三档工具策略与 `approvalMode` 审批约束。
   - 支持 FIFO 并发队列（`STEPFUN_MAX_CONCURRENCY`，默认 `2`，范围 `1..20`）、同目录/父子目录写锁串行化，以及独立的 `stepfun_status` 并发配额（4），确保状态查询不被 delegate 队列阻塞。
@@ -41,6 +41,8 @@ node package/scripts/manage-plugin.mjs install --pin-node
 ```
 
 ### 方式二：从源码安装
+
+当前源码为 **0.1.2（未发布）**，上方发布包为 **0.1.1**。新版保存设置时不再改写只读插件目录。
 
 ```bash
 git clone git@github.com:CTCingithub/agy_stepfun.git
@@ -76,7 +78,7 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs stat
 /step-worker 修复 antigravity-stepfun/test/ 中的失败单测
 ```
 
-未显式包含 `/step-worker` 时，Gemini 与 `PreToolUse` 钩子会拦截所有 `stepfun_*` 工具调用（包括 `call_mcp_tool` 懒加载调用）。
+未按上述格式显式调用时，Gemini 与 `PreToolUse` 钩子会拦截 `stepfun_*` 工具调用（包括 `call_mcp_tool` 懒加载调用）。
 
 ### 2. 在 Step Worker Settings 面板实时调整设置
 
@@ -97,9 +99,9 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs stat
 ## 验证与发布状态
 
 - **已发布版本**：[`v0.1.1` (GitHub Releases)](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1)（`antigravity-stepfun/package.json` 声明了 `"private": true`，未发布到 npm）。
-- **已验证范围**：
+- **源码 0.1.2**：
   - 完整的自动化检查与测试：`npm run check`、`npm test`、`npm run test:integration`、`npm run bench` 与 `npm run package:release`（基于 fake CLI 与本地测试框架）。
-  - Linux 环境下 Antigravity Desktop 的 **Step Worker Settings** 面板与 `/step-worker` 门禁流程。
-  - 本机真实 `step` CLI（`0.1.8`）的 `stepfun_status`、`read-only` 与临时 Git 仓库 `workspace-write` 冒烟链路。
+  - 升级前请在目标 Desktop 宿主复验 Sidecar 令牌与 Origin 校验、共享状态、`/step-worker` 门禁与 `full` 确认。
+- **仅历史 v0.1.1 实测**：Linux Desktop 设置面板、斜杠门禁和真实 `step` CLI（`0.1.8`）的状态、只读与临时仓库写入冒烟链路。
 - **未验证边界**：
   - Windows 子进程树（Job Object）清理、隔离环境下的 `full` profile、macOS/Windows 桌面 UI，以及真实账号下的实际计费或额度节省比例。

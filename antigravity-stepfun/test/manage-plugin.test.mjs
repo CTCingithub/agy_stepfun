@@ -237,6 +237,30 @@ test("install and upgrade reject overlapping source and target paths, including 
   assert.equal(sibling.dryRun, true);
 });
 
+test("install and upgrade anchor executable overrides to the caller and keep bare commands on PATH", async (t) => {
+  const cwd = await makeTempDir(t, "plugin-caller-");
+  const context = { sourceRoot: candidateRoot, cwd };
+  const target = path.join(cwd, "installed");
+  const stepBin = path.join(cwd, "tools", "step");
+  const nodeBin = path.join(cwd, "runtime", "node");
+
+  for (const action of ["install", "upgrade"]) {
+    const summary = await runPluginAction(action, {
+      target, installIfMissing: true, dryRun: true, stepBin: "./tools/step", nodeBin: "./runtime/node"
+    }, context);
+    assert.equal(summary.env.STEPFUN_STEP_BIN, stepBin);
+    assert.equal(summary.command, nodeBin);
+    assert.equal(summary.hookCommand, `${/\s/u.test(nodeBin) ? `"${nodeBin}"` : nodeBin} ./hooks/slash-gate.mjs`);
+    assert.equal(summary.sidecarCommand, nodeBin);
+  }
+
+  const bare = await runPluginAction("install", {
+    target, dryRun: true, stepBin: "custom-step", nodeBin: "node"
+  }, context);
+  assert.equal(bare.env.STEPFUN_STEP_BIN, "custom-step");
+  assert.equal(bare.command, "node");
+});
+
 test("runPluginAction install stages clean bundle, writes configs, and checks collision / --force", async (t) => {
   const fakeHome = await makeTempDir(t, "plugin-home-");
   const workspace = await makeTempDir(t, "plugin-ws-");
@@ -359,6 +383,32 @@ test("runPluginAction upgrade preserves config, cleans legacy env, supports --in
   assert.equal(upgraded.env.STEPFUN_ALLOWED_MODELS, "step-3.5-flash");
   assert.equal(upgraded.env.STEPFUN_MAX_CONCURRENCY, "5");
   assert.equal("STEPFUN_CANDIDATE_ID" in upgraded.env, false);
+});
+
+test("upgrade preserves a legacy effort alias without adding a conflicting template default", async (t) => {
+  const target = path.join(await makeTempDir(t, "upgrade-alias-"), "plugin");
+  const context = { sourceRoot: candidateRoot };
+  await runPluginAction("install", { target }, context);
+  for (const name of ["mcp_config.json", "mcp.json"]) {
+    const file = path.join(target, name);
+    const doc = await readJson(file);
+    delete doc.mcpServers.stepfun.env.STEPFUN_DEFAULT_EFFORT;
+    doc.mcpServers.stepfun.env.STEPFUN_DEFAULT_THINKING = "low";
+    await writeJson(file, doc);
+  }
+  await runPluginAction("upgrade", { target }, context);
+  for (const name of ["mcp_config.json", "mcp.json"]) {
+    const { env } = (await readJson(path.join(target, name))).mcpServers.stepfun;
+    assert.equal(env.STEPFUN_DEFAULT_THINKING, "low");
+    assert.equal(env.STEPFUN_DEFAULT_EFFORT, undefined);
+  }
+  await runPluginAction("upgrade", { target, effort: "high" }, context);
+  for (const name of ["mcp_config.json", "mcp.json"]) {
+    const { env } = (await readJson(path.join(target, name))).mcpServers.stepfun;
+    assert.equal(env.STEPFUN_DEFAULT_THINKING, undefined);
+    assert.equal(env.STEPFUN_DEFAULT_EFFORT, "high");
+  }
+  await runPluginAction("upgrade", { target }, context);
 });
 
 test("upgrade merges custom MCP settings and hooks without exposing them in summaries", async (t) => {

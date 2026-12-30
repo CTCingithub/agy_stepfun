@@ -56,6 +56,24 @@ test("delegate validation applies defaults and rejects unsafe full profile", () 
   }
 });
 
+test("delegate rejects CLI file references and NULs before spawning", () => {
+  for (const args of [
+    { prompt: "@notes.md summarize this file" },
+    { prompt: '@"a file.md" summarize this file' },
+    { prompt: "review\0hidden" },
+    { model: "model\0hidden" }
+  ]) {
+    assert.throws(
+      () => validateToolArguments("stepfun_delegate", { ...baseArgs, ...args }, loadConfig({})),
+      (error) => error.code === "INVALID_ARGUMENT"
+    );
+  }
+  const literal = validateToolArguments("stepfun_delegate", {
+    ...baseArgs, prompt: "Explain the @decorator in example.py"
+  }, loadConfig({}));
+  assert.equal(delegateArgv(literal).at(-1), "Explain the @decorator in example.py");
+});
+
 test("argv matches the required profile and approval policy", () => {
   const readOnlyArgv = delegateArgv({
     prompt: "p",

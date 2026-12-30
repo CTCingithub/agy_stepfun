@@ -24,7 +24,7 @@ step auth check --provider step --json --no-refresh
 
 应安装集成后的 `antigravity-stepfun/` 根目录，其中包含 `plugin.json`、`hooks.json`、`hooks/slash-gate.mjs`、`sidecars/stepfun_settings/`、`mcp_config.json`、`mcp.json`、`rules/AGENTS.md`、`skills/step-worker/SKILL.md`、`assets/logo.svg` 与 `src/`。
 
-> StepFun 工具**仅允许用户在对话中显式输入 `/step-worker` 后触发**。`hooks.json` 在 `PreToolUse` 阶段调用 `hooks/slash-gate.mjs`，同时覆盖直接 StepFun 工具和 `call_mcp_tool` 懒加载路径。门禁是宿主工具调用约束，不是操作系统沙箱。离线与 Desktop 端到端验证步骤见[测试与验证边界](testing.md#5-手动测试-step-worker-斜杠命令与门禁)。
+> 在行首输入 `/step-worker` 或明确请求（如 `请运行 /step-worker`）。引用、行内代码、代码块和否定句不触发。`hooks.json` 在 `PreToolUse` 阶段调用 `hooks/slash-gate.mjs`，同时覆盖直接 StepFun 工具和 `call_mcp_tool` 懒加载路径；`full` 委派额外返回 `force_ask`，由宿主请求一次性确认。门禁是宿主工具调用约束，不是操作系统沙箱。离线与 Desktop 端到端验证步骤见[测试与验证边界](testing.md#5-手动测试-step-worker-斜杠命令与门禁)。
 
 在 Desktop App 中打开 **Customizations > Installed**，选择从本地目录安装，指向：
 
@@ -101,22 +101,31 @@ node scripts/manage-plugin.mjs uninstall
 ~/.gemini/config/plugins/antigravity-stepfun/
 ```
 
-放置后启用插件，**完全退出并重启 Desktop App**。Linux Desktop 下的 **Step Worker Settings** 面板与 `/step-worker` 门禁已在发布版实测；本次安全调整后需在宿主中复验，macOS / Windows Desktop 安装与重启后行为尚待目标环境验收。
+放置后启用插件，**完全退出并重启 Desktop App**。v0.1.1 曾在 Linux Desktop 实测；v0.1.2 的鉴权、设置共享和审批流程尚需在目标宿主复验。
 
 安装与升级会拒绝替换非本插件的目录，并拒绝源目录与安装目录相等、互相包含或通过符号链接重叠。运行已安装副本中的 `upgrade.mjs` 时，默认只升级该副本；要升级其他安装，请显式指定 `--target` 或 `--scope`。升级保留附加 MCP 服务、非敏感配置和用户 Hook；安装状态摘要只展示公开配置白名单。
 
-## 3. 双 MCP 启动配置
+## 3. MCP 启动配置与共享设置
 
 | 模式 | 配置文件 | 入口 |
 | --- | --- | --- |
-| Desktop 原生模式 | `mcp_config.json` | `node` + `${PLUGIN_ROOT}/src/server.mjs` |
-| Agent Plugins Spec（`enable-agent-plugins-spec`） | `mcp.json` | `node` + `./src/server.mjs`，`cwd` 为 `${PLUGIN_ROOT}/` |
+| Desktop 原生 v1 清单 | `mcp_config.json` | `node` + `${PLUGIN_ROOT}/src/server.mjs` |
+| Agent Plugins 可移植清单 | `mcp.json` | `node` + `./src/server.mjs`，`cwd` 为 `${PLUGIN_ROOT}/` |
 
-两份配置启动同一个逻辑服务，并预置 `STEPFUN_MAX_CONCURRENCY=2`、`STEPFUN_ALLOWED_MODELS`、`STEPFUN_DEFAULT_MODEL`、`STEPFUN_DEFAULT_EFFORT=auto`、`STEPFUN_STATE_DIR` 与 `STEPFUN_LOG_DIR`。不得维护第三份启动配置（升级旧版本时会自动清理遗留配置项）。
+[Antigravity 按清单选择配置](https://antigravity.google/docs/build-plugins#agent-plugins-specification-100-and-110)：本包使用原生 v1 清单，只加载 `mcp_config.json`，不会因附带 `mcp.json` 再启动一份服务。新版宿主也支持声明 Agent Plugins `$schema` 的可移植包；本包的原生 Hook 和 `mcp.json` 的 1.0.0 声明不能直接混用为 1.1.0 可移植包。`${PLUGIN_ROOT}` 指向只读插件目录，安装或升级才会改写启动配置。
 
 如果 Desktop 找不到 `node`，使用 `--pin-node` / `--node-bin` 将 `node` 绝对路径同步写入 `mcp_config.json`、`mcp.json`、`hooks.json` 与 `sidecars/stepfun_settings/sidecar.json`。不要使用仅存在于交互式 shell 别名中的命令。对于 `step`，当 `STEPFUN_STEP_BIN` 未设置、为空或为 `"step"` 且 `PATH` 中找不到 `step` 时，服务端会在 POSIX 上探测 `~/.stepcode/bin/step`、`~/.local/bin/step`、`/opt/homebrew/bin/step` 和 `/usr/local/bin/step`（在 Windows 上探测 `%USERPROFILE%\.stepcode\bin\step.exe` 和 `%LOCALAPPDATA%\stepcode\bin\step.exe`）；也可显式设置 `STEPFUN_STEP_BIN` 为绝对路径。
 
-GUI 启动的 MCP 进程不一定继承终端里的 `export`。最推荐的方式是在 Antigravity Desktop 右侧栏打开内置的 **Step Worker Settings** 面板（通过辅助面板 `+` 菜单或聊天中的 `sidecar://antigravity-stepfun/stepfun_settings/ui.html` 链接，默认英文并提供 `简体中文` 切换），直接在界面中自由添加允许模型、设置默认推理强度、并发数、工作区白名单（默认在首次运行 `/step-worker` 时自动信任当前项目目录），并在高级选项中查看与清理 `${PLUGIN_DATA}/logs/step-worker.log` 日志。保存后会写入 `${PLUGIN_DATA}/state/settings.json` 并同步到 `mcp_config.json` / `mcp.json`，`src/server.mjs` 在下一次调用时自动热加载生效，无需重启 Desktop。若使用旧版手动方式，也可通过 Desktop 的 MCP **配置**按钮或 `scripts/manage-plugin.mjs` 修改配置后完全退出并重启。
+Windows 请使用原生 `step.exe`，不支持 `.cmd` / `.bat`。`--step-bin` 和 `--node-bin` 的含路径分隔符相对路径以执行安装命令时的目录为基准；裸命令名由宿主在 `PATH` 中查找。
+
+GUI 启动的 MCP 进程不一定继承终端里的 `export`。仅**全局 Desktop App 插件**提供 **Step Worker Settings** 面板（辅助面板 `+` 菜单或 `sidecar://antigravity-stepfun/stepfun_settings/ui.html`），工作区安装和 Antigravity CLI 不启动 Sidecar。可配置模型、推理强度、并发数和工作区，在高级选项中查看和清理日志。
+
+- `settings.json` 覆盖值优先于 MCP 启动环境。启动器注入任一受支持的设置后，MCP 不再从另一份模板补全缺项，空工作区列表保持为空。未注入设置时才读取对应模板；原生 Hook 与 Sidecar 以环境变量覆盖原生模板。不同启动器如需隔离权限，请使用不同的状态目录。
+- 共享模式下仅原子替换 `${PLUGIN_DATA}/state/settings.json`；下一次 MCP 调用生效，无需重启。`full` 在宿主确认前不会自动信任工作区，请先在设置面板添加目标目录；拒绝审批不会留下新授权。
+- 未提供共享路径时，Sidecar 使用 `ANTIGRAVITY_EXECUTABLE_DATA_DIR/state/settings.json`。面板会提示私有存储；此时修改对 MCP 不可见。无可用数据目录时不向插件目录写入。
+- 宿主管理时 UI 与 API 必须通过[宿主令牌](https://antigravity.google/docs/sidecars)鉴权，缺少令牌会拒绝服务。请检查 Desktop 启动日志和插件目录变量，不要通过关闭鉴权排障。
+- **从 v0.1.1 升级**：先核对旧面板覆盖值与安装配置。重置会清除全部覆盖值（包括自动添加的工作区），恢复继承安装配置。仅在需要手动信任指定目录时设置 `STEPFUN_AUTO_ALLOW_WORKSPACE=false`。手动修改启动配置后请完全重启 Desktop。
+- 旧配置仅使用 `STEPFUN_DEFAULT_THINKING` 时，升级脚本保留该值，不再叠加模板的 `STEPFUN_DEFAULT_EFFORT=auto`。显式传 `--effort` 或在面板保存推理强度可切换到新字段。同一配置层的两个字段若都非空则必须一致。
 
 ## 4. 委派必需项与非敏感配置
 
@@ -137,7 +146,7 @@ GUI 启动的 MCP 进程不一定继承终端里的 `export`。最推荐的方�
 | --- | --- | --- |
 | `STEPFUN_STEP_BIN` | `step`（自动探测 POSIX / Windows 常见路径） | CLI 可执行文件；找不到时使用绝对路径 |
 | `STEPFUN_ALLOWED_ROOTS` | 未设置 | 逗号分隔的绝对目录；委派必需 |
-| `STEPFUN_AUTO_ALLOW_WORKSPACE` | `true` | 在新项目首次执行 `/step-worker` 时自动将 `workspacePaths` 加入允许工作区 |
+| `STEPFUN_AUTO_ALLOW_WORKSPACE` | `true` | 首次执行非 `full` 的 `/step-worker` 时自动将 `workspacePaths` 加入允许工作区 |
 | `STEPFUN_MAX_CONCURRENCY` | `2` | `stepfun_delegate` 最大并发（`1..20`）；超出 FIFO 排队，`stepfun_status` 绕过 |
 | `STEPFUN_ALLOWED_MODELS` | 未设置 | 可选逗号分隔基础模型白名单，不含 `:effort` 后缀；设置后默认模型取第一项 |
 | `STEPFUN_DEFAULT_TIMEOUT_MS` | `120000` | 默认委派超时，含排队与执行总时长；status 使用同一 deadline |
@@ -145,6 +154,7 @@ GUI 启动的 MCP 进程不一定继承终端里的 `export`。最推荐的方�
 | `STEPFUN_DEFAULT_MODEL` | 未设置 | 可选默认模型；空串按未设置，纯空白非法；配置白名单时必须在白名单内 |
 | `STEPFUN_DEFAULT_EFFORT` | `auto`（模板）/ 未设置（CLI 默认） | `auto`（由 Gemini 按任务复杂度决定）、`off\|minimal\|low\|medium\|high\|xhigh\|max` 或留空（跟随 CLI 默认）；兼容 `STEPFUN_DEFAULT_THINKING`，冲突返回 `CONFIG_ERROR` |
 | `STEPFUN_MAX_OUTPUT_BYTES` | `1048576` | 保留的 CLI stdout 上限 |
+| `STEPFUN_MAX_RAW_STREAM_BYTES` | `67108864` | 折叠前 Step 事件流总字节上限，不小于保留上限，最大 `1073741824` |
 | `STEPFUN_MAX_STDERR_BYTES` | `65536` | 保留的 CLI stderr 上限 |
 | `STEPFUN_ENABLE_RETRY` | `false` | 仅精确值 `true` 启用受限重试 |
 | `STEPFUN_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` 或 `silent` |
@@ -191,14 +201,14 @@ node examples/ab/probe.mjs .
 
 ## 7. Desktop UI 验收清单
 
-在目标机器记录 Desktop 版本与系统环境（Linux 下 **Step Worker Settings** 面板与 `/step-worker` 门禁已完成实测；macOS / Windows、隔离 `full` profile、Windows 后代进程清理与真实计费待验证），并逐项确认：
+在目标机器记录 Desktop 版本与系统环境，并逐项确认：
 
 1. 本地目录安装成功，插件启用，UI 展示名称、logo 与 `/step-worker` 提示词，rules/hooks/skill 已加载。
-2. 未输入 `/step-worker` 时，直接与懒加载 StepFun 调用均被拒绝；显式输入后均放行。
+2. 未输入 `/step-worker` 时，直接与懒加载 StepFun 调用均被拒绝；显式输入后普通调用通过门禁，`full` 还需宿主一次性确认。
 3. 完全重启后当前模式的 MCP 服务启动，`${PLUGIN_ROOT}` / `${PLUGIN_DATA}` 展开正常，非敏感 env 生效。
 4. 工具列表包含 `stepfun_delegate` 与 `stepfun_status`，记录 UI 实际命名空间。
 5. `stepfun_status` 只显示安全字段；`not_ready` 返回 `AUTH_REQUIRED` 且不显示 reason。
-6. 配置的模型白名单、默认 effort、允许根目录与并发上限实际生效。
+6. 全局安装面板能通过鉴权加载。保存语言与模型后从 MCP 核对设置；检查安装目录未变、重置后恢复继承值、私有存储警告符合实际状态。
 7. 在非敏感项目中执行一次 `read-only` 真实委派，并由 Gemini 审阅结果。
 8. 白名单外路径返回 `PATH_NOT_ALLOWED`；重叠写目录按预期串行。
 9. 取消长任务并关闭会话，确认无残留 `step` 或后代进程。

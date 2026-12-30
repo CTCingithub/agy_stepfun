@@ -247,6 +247,7 @@ export class StepFunService {
           env: childEnv,
           timeoutMs: remainingMs,
           maxOutputBytes: config.maxOutputBytes,
+          rawStreamLimit: config.maxRawStreamBytes,
           maxStderrBytes: config.maxStderrBytes,
           signal,
           onStdoutLine,

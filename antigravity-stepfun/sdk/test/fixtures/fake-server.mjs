@@ -1,10 +1,12 @@
 import { closeSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { TOOLS } from "../../../contracts/index.mjs";
+import { PROTOCOL, TOOLS } from "../../../contracts/index.mjs";
 
 const scenario = process.env.FAKE_SCENARIO ?? "normal";
 const backpressureDir = process.env.FAKE_BACKPRESSURE_DIR;
+const traceFile = process.env.FAKE_TRACE_FILE;
+const tracePath = traceFile ?? (backpressureDir ? join(backpressureDir, "trace.json") : null);
 const stdinEvents = [];
 const cancelled = new Set();
 const cancellationWaiters = new Map();
@@ -185,6 +187,7 @@ function handleToolCall(message) {
 
 function handleRequest(message) {
   if (message.method === "initialize") {
+    if (scenario === "init-timeout") return;
     if (scenario === "init-invalid") {
       send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18" } });
     } else {
@@ -194,7 +197,7 @@ function handleRequest(message) {
         result: {
           protocolVersion: process.env.FAKE_PROTOCOL_VERSION ?? "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "antigravity-stepfun", version: "0.1.1" }
+          serverInfo: PROTOCOL.serverInfo
         }
       });
       if (backpressureDir) {
@@ -238,8 +241,8 @@ const readline = createInterface({ input: process.stdin, crlfDelay: Infinity });
 readline.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "notifications/initialized") return;
-  if (backpressureDir && message.method !== "initialize") {
-    stdinEvents.push([message.method, message.id ?? message.params.requestId]);
+  if (tracePath && (traceFile || message.method !== "initialize")) {
+    stdinEvents.push([message.method, message.id ?? message.params?.requestId]);
   }
   if (message.method === "notifications/cancelled") {
     const requestId = String(message.params.requestId);
@@ -250,6 +253,6 @@ readline.on("line", (line) => {
   if (Object.hasOwn(message, "id")) handleRequest(message);
 });
 readline.on("close", () => {
-  if (backpressureDir) writeFileSync(join(backpressureDir, "trace.json"), JSON.stringify(stdinEvents));
+  if (tracePath) writeFileSync(tracePath, JSON.stringify(stdinEvents));
   if (scenario !== "stdin-error") process.exit(0);
 });

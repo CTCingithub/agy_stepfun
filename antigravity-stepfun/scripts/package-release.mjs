@@ -156,7 +156,7 @@ try {
   const archiveVerification = [
     verifyArchive(artifacts[0], [
       "package.json", "plugin.json", "hooks.json", "hooks/slash-gate.mjs", "mcp_config.json", "mcp.json", "README.md",
-      "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs",
+      "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs", "src/executable-paths.mjs",
       "rules/AGENTS.md", "skills/step-worker/SKILL.md",
       "assets/logo.svg", "contracts/index.mjs", "sdk/index.mjs", "sdk/index.d.ts",
       "scripts/manage-plugin.mjs", "scripts/release-files.mjs", "scripts/upgrade.mjs",
@@ -164,7 +164,7 @@ try {
       "sidecars/stepfun_settings/settings-lock.mjs", "sidecars/stepfun_settings/ui.html"
     ], nextDist),
     verifyArchive(artifacts[1], [
-      "package.json", "README.md", "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs",
+      "package.json", "README.md", "src/server.mjs", "src/service.mjs", "src/status.mjs", "src/auth-state.mjs", "src/executable-paths.mjs",
       "contracts/index.mjs", "sdk/index.mjs", "sdk/index.d.ts"
     ], nextDist),
     verifyArchive(artifacts[2], ["package.json", "index.mjs", "index.d.ts", "validator.mjs"], nextDist)
@@ -185,7 +185,10 @@ try {
     env: { ...process.env, STEPFUN_TEST_PACKAGE_ROOT: extractedPackages[0] }
   });
   if (!entrypoints.ok) throw new Error(`Packaged entrypoints failed:\n${entrypoints.stdout}\n${entrypoints.stderr}`);
-  archiveVerification[0].entrypoints = ["mcp_config.json", "mcp.json", "agy-stepfun-mcp (symlink)", "hooks/slash-gate.mjs"];
+  archiveVerification[0].entrypoints = [
+    "mcp_config.json", "mcp.json", "agy-stepfun-mcp (symlink)", "hooks/slash-gate.mjs",
+    "sidecars/stepfun_settings/sidecar.json"
+  ];
 
   const report = {
     ok: true,

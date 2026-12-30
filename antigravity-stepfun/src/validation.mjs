@@ -21,6 +21,7 @@ function characterLength(value) {
 
 function requireNonBlank(value, field, maxLength = Number.MAX_SAFE_INTEGER) {
   if (typeof value !== "string" || value.length === 0) throw invalid(`${field} must be a non-empty string.`);
+  if (value.includes("\0")) throw invalid(`${field} must not contain NUL characters.`);
   if (characterLength(value) > maxLength) throw invalid(`${field} is too long.`);
   if (!/\S/u.test(value)) throw invalid(`${field} must contain a non-whitespace character.`);
 }
@@ -43,6 +44,9 @@ export function validateToolArguments(tool, value, config, platform = process.pl
   if (!Object.hasOwn(args, "cwd")) throw invalid("cwd is required.");
   requireNonBlank(args.prompt, "prompt", 32000);
   requireNonBlank(args.cwd, "cwd");
+  if (args.prompt.startsWith("@")) {
+    throw invalid("prompt must not start with an @file reference. Describe the task and file path in words.");
+  }
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   if (!pathApi.isAbsolute(args.cwd)) {
     throw invalid("cwd must be an absolute path.");
