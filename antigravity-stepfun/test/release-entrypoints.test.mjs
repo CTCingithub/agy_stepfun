@@ -110,8 +110,8 @@ test("the packaged Sidecar starts, authenticates and persists only host data", a
   const url = `http://127.0.0.1:${port}`;
   const headers = { "X-Sidecar-Token": token };
   assert.equal((await fetch(`${url}/health`)).status, 200);
-  assert.equal((await fetch(`${url}/ui.html`)).status, 401);
-  const ui = await fetch(`${url}/ui.html`, { headers });
+  assert.equal((await fetch(`${url}/api/settings`)).status, 401);
+  const ui = await fetch(`${url}/ui.html`);
   assert.equal(ui.status, 200);
   assert.match(await ui.text(), /Step Worker Settings/);
   const saved = await fetch(`${url}/api/settings`, {

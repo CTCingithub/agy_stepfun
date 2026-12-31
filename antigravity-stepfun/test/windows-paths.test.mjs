@@ -28,7 +28,7 @@ test("win32 cwd accepts UNC absolute paths", () => {
 });
 
 test("win32 cwd rejects relative paths", () => {
-  for (const cwd of [String.raw`work\project`, "work/project", String.raw`C:work\project`]) {
+  for (const cwd of [String.raw`work\project`, "work/project", String.raw`C:work\project`, String.raw`\work\project`, "/work/project"]) {
     assertInvalidCwd(cwd, "win32");
   }
 });

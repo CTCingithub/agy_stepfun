@@ -113,6 +113,7 @@ export function runCliProcess({
     const maxRawStreamBytes = rawStreamLimit ?? Math.max(maxOutputBytes * 64, 64 * 1024 * 1024);
     const maxEphemeralLineBytes = Math.max(maxOutputBytes * 16, 16 * 1024 * 1024);
     let stepStreamActive = false;
+    let stepStreamCompleted = false;
     let lineSeq = 0;
     let preStreamLines = [];
     let controlLines = [];
@@ -158,6 +159,7 @@ export function runCliProcess({
       if (isObject(parsed) && typeof parsed.type === "string") {
         if (parsed.type === "message_end" && isObject(parsed.message) && parsed.message.role === "assistant") {
           if (hasAssistantText(parsed.message)) {
+            if (stepStreamCompleted) return;
             const candidate = { seq, line, bytes: lineByteLength };
             if (retainedControlBytes + candidate.bytes + (lastAssistantErrorLine?.bytes ?? 0) > maxOutputBytes) {
               triggerOutputOverflow();
@@ -184,6 +186,9 @@ export function runCliProcess({
           return;
         }
         if (parsed.type === "agent_end" || parsed.type === "agent_settled" || TERMINAL_CONTROL_TYPES.has(parsed.type)) {
+          if (parsed.type === "agent_settled" || (parsed.type === "agent_end" && parsed.willRetry !== true)) {
+            stepStreamCompleted = true;
+          }
           if (retainedTotalBytes() + lineByteLength > maxOutputBytes) {
             triggerOutputOverflow();
             return;
@@ -306,7 +311,7 @@ export function runCliProcess({
       if (terminationRequested) return;
       terminationRequested = true;
       terminateAt = Date.now();
-      if (!childClosed) sendSignal("SIGTERM");
+      if (!childClosed || (process.platform !== "win32" && processGroupExists(child.pid))) sendSignal("SIGTERM");
       killTimer = setTimeout(() => {
         sendKill();
         finishTerminated();
@@ -361,9 +366,13 @@ export function runCliProcess({
         if (stepStreamActive) {
           stdoutChunks.length = 0;
           stdoutBytes = 0;
-          const allLines = [...preStreamLines, ...completedLines];
+          const priorLines = preStreamLines;
           preStreamLines = [];
-          for (const line of allLines) {
+          for (const line of priorLines) {
+            if (!stdoutOverflow) recordFoldedLine(line);
+            if (stdoutOverflow) return;
+          }
+          for (const line of completedLines) {
             emitLine(line);
             if (!stdoutOverflow) recordFoldedLine(line);
             if (stdoutOverflow) return;

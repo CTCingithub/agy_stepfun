@@ -6,7 +6,7 @@ const CLI_FAILURE_TYPES = new Set(["error", "failed"]);
 const TEXT_KEYS = ["text", "message", "content", "output", "result", "response"];
 const SKIP_BLOCK_TYPES = new Set(["thinking", "toolCall", "toolResult", "tool_use", "tool_result"]);
 const MAX_CONTENT_DEPTH = 100;
-export const AUTH_REQUIRED_TEXT_PATTERN = /(?:not[ _](?:authenticated|logged[ _]in|ready)|login[ _]required|credentials_not_configured|token[ _]expired|unauthenticated|unauthorized|invalid[ _]api[ _]key|auth_required|authentication_required)/iu;
+export const AUTH_REQUIRED_TEXT_PATTERN = /(?:not[ _-](?:authenticated|logged[ _-]in|ready)|logged[ _-]out|login[ _-]required|credentials_not_configured|token[ _-]expired|unauthenticated|unauthorized|invalid[ _]api[ _]key|auth[ _-]required|authentication[ _-]required)/iu;
 
 function protocolError(message = "The StepFun CLI response could not be parsed unambiguously.") {
   return new ServiceError("PROTOCOL_PARSE_ERROR", message);

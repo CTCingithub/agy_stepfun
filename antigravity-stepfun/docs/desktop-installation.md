@@ -123,7 +123,7 @@ GUI 启动的 MCP 进程不一定继承终端里的 `export`。仅**全局 Deskt
 - `settings.json` 覆盖值优先于 MCP 启动环境。启动器注入任一受支持的设置后，MCP 不再从另一份模板补全缺项，空工作区列表保持为空。未注入设置时才读取对应模板；原生 Hook 与 Sidecar 以环境变量覆盖原生模板。不同启动器如需隔离权限，请使用不同的状态目录。
 - 共享模式下仅原子替换 `${PLUGIN_DATA}/state/settings.json`；下一次 MCP 调用生效，无需重启。`full` 在宿主确认前不会自动信任工作区，请先在设置面板添加目标目录；拒绝审批不会留下新授权。
 - 未提供共享路径时，Sidecar 使用 `ANTIGRAVITY_EXECUTABLE_DATA_DIR/state/settings.json`。面板会提示私有存储；此时修改对 MCP 不可见。无可用数据目录时不向插件目录写入。
-- 宿主管理时 UI 与 API 必须通过[宿主令牌](https://antigravity.google/docs/sidecars)鉴权，缺少令牌会拒绝服务。请检查 Desktop 启动日志和插件目录变量，不要通过关闭鉴权排障。
+- Sidecar 在受信任的 loopback `Host`（`127.0.0.1`、`localhost`、`[::1]`）上提供 `/ui.html` 并注入 boot token；`/api/*` 始终通过恒定时间比对校验 `X-Sidecar-Token`（优先使用宿主注入的令牌，未注入时自动生成进程级随机 session token）。`OPTIONS` 预检在鉴权前处理，避免跨域预检返回 401。
 - **从 v0.1.1 升级**：先核对旧面板覆盖值与安装配置。重置会清除全部覆盖值（包括自动添加的工作区），恢复继承安装配置。仅在需要手动信任指定目录时设置 `STEPFUN_AUTO_ALLOW_WORKSPACE=false`。手动修改启动配置后请完全重启 Desktop。
 - 旧配置仅使用 `STEPFUN_DEFAULT_THINKING` 时，升级脚本保留该值，不再叠加模板的 `STEPFUN_DEFAULT_EFFORT=auto`。显式传 `--effort` 或在面板保存推理强度可切换到新字段。同一配置层的两个字段若都非空则必须一致。
 
@@ -158,6 +158,7 @@ GUI 启动的 MCP 进程不一定继承终端里的 `export`。仅**全局 Deskt
 | `STEPFUN_MAX_STDERR_BYTES` | `65536` | 保留的 CLI stderr 上限 |
 | `STEPFUN_ENABLE_RETRY` | `false` | 仅精确值 `true` 启用受限重试 |
 | `STEPFUN_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` 或 `silent` |
+| `STEPFUN_UI_LANG` | `en` | 设置面板界面语言（`en` 或 `zh-CN`） |
 | `STEPFUN_STATE_DIR` | `${PLUGIN_DATA}/state` | 保存非敏感 `settings.json`，用于面板配置热加载 |
 | `STEPFUN_LOG_DIR` | `${PLUGIN_DATA}/logs` | 保存脱敏运维日志 `step-worker.log`（达 2 MiB 自动轮转为 `.1`，绝不写入提示词、输出或凭据） |
 

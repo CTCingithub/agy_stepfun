@@ -74,4 +74,14 @@ test("settings UI retains a non-first default model through refresh and unrelate
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(saves.at(-1).STEPFUN_UI_LANG, "zh-CN");
   assert.match(byId("banner").textContent, /MCP 不会使用这些更改/);
+
+  // Failed defaultModelSelect save rolls back to the previously saved model.
+  const origFetch = context.fetch;
+  await run('applyState({ settings: { STEPFUN_ALLOWED_MODELS: "model-a,model-b", STEPFUN_DEFAULT_MODEL: "model-a" } })');
+  context.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "boom" }) });
+  byId("defaultModelSelect").value = "model-b";
+  byId("defaultModelSelect").listeners.change();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(byId("defaultModelSelect").value, "model-a");
+  context.fetch = origFetch;
 });

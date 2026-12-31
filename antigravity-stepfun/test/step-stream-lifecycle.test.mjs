@@ -132,3 +132,31 @@ test("stream folding keeps a successful answer after a recovered intermediate er
   assert.equal(result.status, "ok");
   assert.equal(result.result.text, "recovered");
 });
+
+test("stream folding preserves valid answer when a trailing assistant message follows completion", async () => {
+  const realAnswer = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "real answer" }] } };
+  const trailing = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "post-end note" }] } };
+  const result = await execute(streamingService([start, realAnswer, { type: "agent_end" }, trailing]));
+  assert.equal(result.status, "ok");
+  assert.equal(result.result.text, "real answer");
+});
+
+test("onStdoutLine is not duplicated for pre-stream lines when folding activates", async () => {
+  const seen = [];
+  const line1 = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "early" }] } });
+  const line2 = JSON.stringify(start);
+  const line3 = JSON.stringify(settled);
+  const script = `process.stdout.write(${JSON.stringify(`${line1}\n`)}); setTimeout(() => process.stdout.write(${JSON.stringify(`${line2}\n${line3}\n`)}), 25);`;
+  await runCliProcess({
+    command: process.execPath,
+    argv: ["-e", script],
+    cwd: candidateRoot,
+    env: {},
+    timeoutMs: 3000,
+    maxOutputBytes: 4096,
+    maxStderrBytes: 4096,
+    foldStepStream: true,
+    onStdoutLine: (line) => seen.push(JSON.parse(line).type)
+  });
+  assert.deepEqual(seen, ["message_end", "agent_start", "agent_settled"]);
+});

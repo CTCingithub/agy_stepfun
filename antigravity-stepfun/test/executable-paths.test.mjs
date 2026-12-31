@@ -53,10 +53,19 @@ test("runtime rejects directory-relative overrides but preserves absolute paths 
     }
     assert.equal(resolveStepBin("custom-step", {}, { platform }), "custom-step");
   }
-  for (const raw of [String.raw`.\tools\step.exe`, String.raw`C:step.exe`]) {
+  for (const raw of [String.raw`.\tools\step.exe`, String.raw`C:step.exe`, String.raw`\tools\step.exe`, "/tools/step.exe"]) {
     assert.throws(() => resolveStepBin(raw, {}, { platform: "win32" }), { code: "CONFIG_ERROR" });
   }
   const native = String.raw`C:\Program Files\Step\step.exe`;
   assert.equal(resolveStepBin(native, {}, { platform: "win32" }), native);
   assert.equal(resolveStepBin("/opt/my step", {}, { platform: "linux" }), "/opt/my step");
+});
+
+test("resolveStepBin honors injected isExecutable on POSIX", () => {
+  const bin = "/custom/home/.stepcode/bin/step";
+  const resolved = resolveStepBin(undefined, { PATH: "", HOME: "/custom/home" }, {
+    platform: "linux",
+    isExecutable: (file) => file === bin
+  });
+  assert.equal(resolved, bin);
 });

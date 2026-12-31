@@ -186,7 +186,7 @@ test("an explicit canonical effort overrides an inherited alias but not a confli
     { code: "CONFIG_ERROR" });
 });
 
-test("managed sidecar requires a host token and never falls back to writing the bundle", async (t) => {
+test("managed sidecar serves UI with a session token when host token is omitted and never writes to the bundle", async (t) => {
   const work = await makeTempDir(t, "sidecar-managed-");
   const env = {
     PLUGIN_ROOT: work,
@@ -199,16 +199,25 @@ test("managed sidecar requires a host token and never falls back to writing the 
   t.after(() => sidecar.close());
   const base = `http://127.0.0.1:${port}`;
   assert.equal((await fetch(`${base}/health`)).status, 200);
-  for (const route of ["/ui.html", "/api/settings", "/api/status"]) {
+  const uiRes = await fetch(`${base}/ui.html`);
+  assert.equal(uiRes.status, 200);
+  const uiHtml = await uiRes.text();
+  assert.ok(uiHtml.includes(sidecar.token));
+  for (const route of ["/api/settings", "/api/status"]) {
     const response = await fetch(`${base}${route}`);
-    assert.equal(response.status, 503);
-    assert.equal((await response.text()).includes("test-host-token"), false);
+    assert.equal(response.status, 401);
+    assert.equal((await response.text()).includes(sidecar.token), false);
   }
   for (const route of ["/api/settings", "/api/reset", "/api/logs/clear"]) {
     const response = await fetch(`${base}${route}`, { method: "POST", body: "{}" });
-    assert.equal(response.status, 503);
+    assert.equal(response.status, 401);
     await response.arrayBuffer();
   }
+  const authed = await fetch(`${base}/api/settings`, {
+    headers: { "X-Sidecar-Token": sidecar.token }
+  });
+  assert.equal(authed.status, 200);
+  await authed.arrayBuffer();
   assert.deepEqual(await readdir(work), []);
 });
 
@@ -273,16 +282,25 @@ test("settings sidecar validates inputs, enforces token auth, persists settings,
     assert.equal(badOrigin.headers.get("access-control-allow-origin"), null);
   }
 
+  // GET /ui.html loads on trusted loopback Host without requiring ?token=, injecting boot token.
   for (const suffix of ["", "?token=wrong-token"]) {
-    const rejectedUi = await fetch(`${baseUrl}/ui.html${suffix}`);
-    assert.equal(rejectedUi.status, 401);
-    assert.equal((await rejectedUi.text()).includes("unit-ui-secret"), false);
+    const uiRes = await fetch(`${baseUrl}/ui.html${suffix}`);
+    assert.equal(uiRes.status, 200);
+    assert.match(await uiRes.text(), /window\.__SIDECAR_BOOT__/);
   }
-  const wrongHeaderUi = await fetch(`${baseUrl}/ui.html`, {
-    headers: { "X-Sidecar-Token": "wrong-token" }
+  const preflight = await fetch(`${baseUrl}/api/settings`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: `http://localhost:${port}`,
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "content-type,x-sidecar-token"
+    }
   });
-  assert.equal(wrongHeaderUi.status, 401);
-  assert.equal((await wrongHeaderUi.text()).includes("unit-ui-secret"), false);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), `http://localhost:${port}`);
+  assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /X-Sidecar-Token/);
+  const ipv6Health = await requestWithHost(port, `[::1]:${port}`, undefined, "/health");
+  assert.equal(ipv6Health.status, 200);
 
   const htmlRes = await fetch(`${baseUrl}/ui.html?token=unit-ui-secret`);
   assert.equal(htmlRes.status, 200);
@@ -403,7 +421,7 @@ test("settings sidecar validates inputs, enforces token auth, persists settings,
   assert.deepEqual(statusJson.status, { status: "ready", provider: "step", authType: "oauth" });
 });
 
-test("standalone sidecar selects the first nonblank token and permits access when all are blank", async (t) => {
+test("standalone sidecar selects the first nonblank token and generates a session token when all are blank", async (t) => {
   const work = await makeTempDir(t, "sidecar-tokens-");
   const aliases = {
     ANTIGRAVITY_SIDECAR_UI_TOKEN: " ui ",
@@ -427,10 +445,16 @@ test("standalone sidecar selects the first nonblank token and permits access whe
       const { port } = await sidecar.start();
       t.after(() => sidecar.close());
       const url = `http://127.0.0.1:${port}/api/settings`;
-      assert.equal((await fetch(url)).status, expected ? 401 : 200);
+      assert.equal((await fetch(url)).status, 401);
+      if (expected) {
+        assert.equal(sidecar.token, expected);
+      } else {
+        assert.match(sidecar.token, /^[a-f0-9]{48}$/u);
+        assert.equal((await fetch(url, { headers: { "X-Sidecar-Token": sidecar.token } })).status, 200);
+      }
       for (const candidate of new Set(["option", "ui", "auth", "web"])) {
         const response = await fetch(url, { headers: { "X-Sidecar-Token": candidate } });
-        assert.equal(response.status, !expected || candidate === expected ? 200 : 401);
+        assert.equal(response.status, expected && candidate === expected ? 200 : 401);
       }
     });
   }
@@ -471,7 +495,9 @@ test("sidecar rejects unknown auth status with the same code as MCP", async (t) 
   const { port } = await sidecar.start();
   t.after(() => sidecar.close());
 
-  const response = await fetch(`http://127.0.0.1:${port}/api/status`);
+  const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
+    headers: { "X-Sidecar-Token": sidecar.token }
+  });
   assert.equal(response.status, 200);
   const sidecarResult = await response.json();
   assert.deepEqual(sidecarResult, {
@@ -501,7 +527,9 @@ test("sidecar preserves AUTH_REQUIRED for nonzero CLI error events", async (t) =
   });
   const { port } = await sidecar.start();
   t.after(() => sidecar.close());
-  const response = await fetch(`http://127.0.0.1:${port}/api/status`);
+  const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
+    headers: { "X-Sidecar-Token": sidecar.token }
+  });
   assert.deepEqual(await response.json(), {
     ok: false,
     authenticated: false,
@@ -528,9 +556,10 @@ test("Sidecar limits authentication processes and aborts them on shutdown", { ti
   const { port } = await sidecar.start();
   t.after(() => sidecar.close());
   const url = `http://127.0.0.1:${port}/api/status`;
-  const requests = Array.from({ length: 4 }, () => fetch(url, { headers: { Connection: "close" } }).then((res) => res.json()));
+  const authHeaders = { Connection: "close", "X-Sidecar-Token": sidecar.token };
+  const requests = Array.from({ length: 4 }, () => fetch(url, { headers: authHeaders }).then((res) => res.json()));
   await fourStarted.promise;
-  const extra = await fetch(url, { headers: { Connection: "close" } });
+  const extra = await fetch(url, { headers: authHeaders });
   assert.equal(extra.status, 429);
   await extra.arrayBuffer();
   await sidecar.close();
@@ -566,7 +595,7 @@ test("concurrent sidecar saves preserve partial updates", async (t) => {
   t.after(() => sidecar.close());
   const save = (body) => fetch(`http://127.0.0.1:${port}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Sidecar-Token": sidecar.token },
     body: JSON.stringify(body)
   });
 
@@ -670,16 +699,17 @@ test("sidecar instances serialize saves even if the first writer fails", { timeo
     failWrite.resolve();
     await Promise.all([first.close(), second.close()]);
   });
-  const save = (port, body) => fetch(`http://127.0.0.1:${port}/api/settings`, {
+  const save = (sidecar, port, body) => fetch(`http://127.0.0.1:${port}/api/settings`, {
     method: "POST",
+    headers: { "X-Sidecar-Token": sidecar.token },
     body: JSON.stringify(body)
   });
 
-  const firstSave = save(a.port, { STEPFUN_MAX_CONCURRENCY: "5" });
+  const firstSave = save(first, a.port, { STEPFUN_MAX_CONCURRENCY: "5" });
   await started.promise;
   const secondStarted = once(second.server, "request");
   let secondFinished = false;
-  const secondSave = save(b.port, { STEPFUN_DEFAULT_EFFORT: "high" }).then((response) => {
+  const secondSave = save(second, b.port, { STEPFUN_DEFAULT_EFFORT: "high" }).then((response) => {
     secondFinished = true;
     return response;
   });
@@ -715,6 +745,7 @@ test("POSIX sidecar writes private new files and retains existing modes", posixO
   const save = async (maxConcurrency) => {
     const response = await fetch(`http://127.0.0.1:${port}/api/settings`, {
       method: "POST",
+      headers: { "X-Sidecar-Token": sidecar.token },
       body: JSON.stringify({ STEPFUN_MAX_CONCURRENCY: maxConcurrency })
     });
     assert.equal(response.status, 200);
@@ -762,7 +793,7 @@ test("failed state writes leave existing settings and installed configs untouche
   t.after(() => sidecar.close());
   const save = () => fetch(`http://127.0.0.1:${port}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Sidecar-Token": sidecar.token },
     body: JSON.stringify({ STEPFUN_MAX_CONCURRENCY: "5" })
   });
 
@@ -787,7 +818,10 @@ test("failed state writes leave existing settings and installed configs untouche
   const mcpConfigBeforeReset = await readFile(mcpConfigFile, "utf8");
   const mcpBeforeReset = await readFile(mcpFile, "utf8");
   const reset = async () => {
-    const response = await fetch(`http://127.0.0.1:${port}/api/reset`, { method: "POST" });
+    const response = await fetch(`http://127.0.0.1:${port}/api/reset`, {
+      method: "POST",
+      headers: { "X-Sidecar-Token": sidecar.token }
+    });
     return { status: response.status, body: await response.json() };
   };
   await rm(settingsFile);
@@ -816,7 +850,8 @@ test("MCP server hot-reloads settings saved by the sidecar without restart", asy
 
   const sidecar = createSettingsSidecar({
     pluginRoot: candidateRoot,
-    settingsFile: path.join(stateDir, "settings.json")
+    settingsFile: path.join(stateDir, "settings.json"),
+    env: {}
   });
   const { port } = await sidecar.start();
   t.after(() => sidecar.close());
@@ -876,7 +911,7 @@ test("MCP server hot-reloads settings saved by the sidecar without restart", asy
   // Save settings via sidecar HTTP API.
   const saveRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Sidecar-Token": sidecar.token },
     body: JSON.stringify({
       STEPFUN_ALLOWED_MODELS: "step-3.5-flash,step-5",
       STEPFUN_DEFAULT_EFFORT: "high",
@@ -931,9 +966,10 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
   assert.equal(externalWithoutToken.headers.get("access-control-allow-origin"), null);
 
   // Free-form model list with Chinese comma/newline + Simplified Chinese UI + auto-allow opt-out.
+  const authHeaders = { "X-Sidecar-Token": sidecar.token };
   const saveRes = await fetch(`${baseUrl}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       STEPFUN_ALLOWED_MODELS: "step-3.7-flash，step-next-2027\nstep-5",
       STEPFUN_UI_LANG: "zh-CN",
@@ -987,12 +1023,12 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
   const deadline = Date.now() + 3000;
   while (!messages.some((m) => m.id === 10) && Date.now() < deadline) await delay(5);
 
-  const settingsAfterLog = await (await fetch(`${baseUrl}/api/settings`)).json();
+  const settingsAfterLog = await (await fetch(`${baseUrl}/api/settings`, { headers: authHeaders })).json();
   assert.ok(settingsAfterLog.logFileBytes > 0);
   const logContent = await readFile(path.join(logDir, "step-worker.log"), "utf8");
   assert.match(logContent, /"tool":"stepfun_status"/);
 
-  const clearRes = await fetch(`${baseUrl}/api/logs/clear`, { method: "POST", body: "{}" });
+  const clearRes = await fetch(`${baseUrl}/api/logs/clear`, { method: "POST", headers: authHeaders, body: "{}" });
   assert.equal(clearRes.status, 200);
   const cleared = await clearRes.json();
   assert.equal(cleared.cleared, true);
@@ -1001,14 +1037,14 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
   // Partial model-tag save persists across Refresh (GET /api/settings), and "" effort stays "" instead of reverting to "auto".
   await fetch(`${baseUrl}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       STEPFUN_ALLOWED_MODELS: "step-3.7-flash,step-5",
       STEPFUN_DEFAULT_MODEL: "step-5",
       STEPFUN_DEFAULT_EFFORT: ""
     })
   });
-  const refreshed = await (await fetch(`${baseUrl}/api/settings`)).json();
+  const refreshed = await (await fetch(`${baseUrl}/api/settings`, { headers: authHeaders })).json();
   assert.equal(refreshed.settings.STEPFUN_ALLOWED_MODELS, "step-3.7-flash,step-5");
   assert.equal(refreshed.settings.STEPFUN_DEFAULT_MODEL, "step-5");
   assert.equal(refreshed.settings.STEPFUN_DEFAULT_EFFORT, "");
@@ -1017,7 +1053,7 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
   // Updating allowed models without passing defaultModel auto-syncs stale defaultModel to first allowed entry.
   const syncedRes = await fetch(`${baseUrl}/api/settings`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       STEPFUN_ALLOWED_MODELS: "step-next",
       STEPFUN_DEFAULT_EFFORT: "auto"
@@ -1028,4 +1064,49 @@ test("sidecar supports Step Worker i18n, free-form models, log file rotation/cle
   assert.equal(synced.settings.STEPFUN_DEFAULT_MODEL, "step-next");
   assert.equal(synced.settings.STEPFUN_DEFAULT_EFFORT, "auto");
   assert.equal(synced.effective.effortMode, "auto");
+});
+
+test("empty STEPFUN_DEFAULT_EFFORT override does not snap back to legacy STEPFUN_DEFAULT_THINKING", async (t) => {
+  const work = await makeTempDir(t, "sidecar-legacy-effort-");
+  const settingsFile = path.join(work, "settings.json");
+  const sidecar = createSettingsSidecar({
+    pluginRoot: work,
+    settingsFile,
+    env: { STEPFUN_DEFAULT_THINKING: "high" }
+  });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const headers = { "Content-Type": "application/json", "X-Sidecar-Token": sidecar.token };
+  const saveRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ STEPFUN_DEFAULT_EFFORT: "" })
+  });
+  assert.equal(saveRes.status, 200);
+  const refreshed = await (await fetch(`http://127.0.0.1:${port}/api/settings`, { headers })).json();
+  assert.equal(refreshed.settings.STEPFUN_DEFAULT_EFFORT, "");
+  assert.equal(refreshed.effective.effortMode, "cli");
+});
+
+test("partial allowed-models save preserves a non-thinking :tag default model", async (t) => {
+  const work = await makeTempDir(t, "sidecar-model-tag-");
+  const sidecar = createSettingsSidecar({
+    pluginRoot: work,
+    settingsFile: path.join(work, "settings.json"),
+    env: {}
+  });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+  const headers = { "Content-Type": "application/json", "X-Sidecar-Token": sidecar.token };
+  await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ STEPFUN_ALLOWED_MODELS: "base-a,custom:v2", STEPFUN_DEFAULT_MODEL: "custom:v2" })
+  });
+  const partial = await (await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ STEPFUN_ALLOWED_MODELS: "base-a,custom:v2,base-b" })
+  })).json();
+  assert.equal(partial.settings.STEPFUN_DEFAULT_MODEL, "custom:v2");
 });

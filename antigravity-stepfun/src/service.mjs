@@ -154,7 +154,7 @@ export class StepFunService {
         if (needsWriteLock) {
           releaseWriteLock = await this.acquireWriteLock(cwd, signal, deadlineMs);
         }
-        releaseDelegateSlot = await this.acquireDelegateSlot(signal, deadlineMs);
+        releaseDelegateSlot = await this.acquireDelegateSlot(signal, deadlineMs, config.maxConcurrency);
 
         timeoutMs = deadlineMs - this.now();
         if (timeoutMs <= 0) throw timeoutError();
@@ -338,7 +338,7 @@ export class StepFunService {
     }
   }
 
-  async acquireDelegateSlot(signal, deadlineMs) {
+  async acquireDelegateSlot(signal, deadlineMs, fallbackMaxConcurrency = 1) {
     if (signal?.aborted) throw cancelledError();
     if (this.now() >= deadlineMs) throw timeoutError();
 
@@ -359,7 +359,7 @@ export class StepFunService {
       };
     };
 
-    if (this.activeDelegates < this.config.maxConcurrency) {
+    if (this.activeDelegates < (this.config?.maxConcurrency ?? fallbackMaxConcurrency)) {
       this.activeDelegates += 1;
       return makeRelease();
     }

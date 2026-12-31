@@ -29,20 +29,18 @@
 - **Node.js 24+**
 - 本机已安装 **Step Code CLI (`step`)** 并完成登录（`step login`，可通过 `step auth check --provider step --json --no-refresh` 检查）
 
-### 方式一：从 GitHub Release（`v0.1.1`）安装
+### 方式一：从 GitHub Release（`v0.1.2`）安装
 
-前往 [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1) 下载 `antigravity-stepfun-0.1.1.tgz`，解压后执行跨平台安装脚本：
+前往 [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.2) 下载 `antigravity-stepfun-0.1.2.tgz`，解压后执行跨平台安装脚本：
 
 ```bash
-tar -xzf antigravity-stepfun-0.1.1.tgz
+tar -xzf antigravity-stepfun-0.1.2.tgz
 node package/scripts/manage-plugin.mjs install --pin-node
 # 可选：安装时预置允许模型与工作区根目录
 # node package/scripts/manage-plugin.mjs install --models "step-5" --roots "/path/to/workspace" --pin-node
 ```
 
 ### 方式二：从源码安装
-
-当前源码为 **0.1.2（未发布）**，上方发布包为 **0.1.1**。新版保存设置时不再改写只读插件目录。
 
 ```bash
 git clone git@github.com:CTCingithub/agy_stepfun.git
@@ -66,7 +64,7 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
 ```
 
-安装、升级或卸载完成后，请**完全退出并重启 Antigravity Desktop**。Windows PowerShell、macOS Homebrew、Linux 及工作区级安装命令详见 [Desktop 安装与配置指南](antigravity-stepfun/docs/desktop-installation.md)。
+安装、升级或卸载完成后，请**完全退出并重启 Antigravity Desktop**（Windows 请在升级或卸载前先退出 Desktop 以避免文件占用）。Windows PowerShell、macOS Homebrew、Linux 及工作区级安装命令详见 [Desktop 安装与配置指南](antigravity-stepfun/docs/desktop-installation.md)。
 
 ## 使用方式
 
@@ -98,10 +96,10 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs stat
 
 ## 验证与发布状态
 
-- **已发布版本**：[`v0.1.1` (GitHub Releases)](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1)（`antigravity-stepfun/package.json` 声明了 `"private": true`，未发布到 npm）。
-- **源码 0.1.2**：
-  - 完整的自动化检查与测试：`npm run check`、`npm test`、`npm run test:integration`、`npm run bench` 与 `npm run package:release`（基于 fake CLI 与本地测试框架）。
-  - 升级前请在目标 Desktop 宿主复验 Sidecar 令牌与 Origin 校验、共享状态、`/step-worker` 门禁与 `full` 确认。
+- **已发布版本**：[`v0.1.2` (GitHub Releases)](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.2)（`antigravity-stepfun/package.json` 声明了 `"private": true`，未发布到 npm）。
+- **版本 `v0.1.2` 验证**：
+  - 完整的自动化检查与测试：`npm run check`、`npm test`、`npm run test:integration`、`npm run bench`、`npm run package:release` 与 `PLUGIN_ROOT`/`PLUGIN_DATA` 隔离测试（基于 fake CLI 与本地测试框架）。
+  - 重启后请在目标 Desktop 宿主复验 Sidecar 设置面板鉴权、共享状态、`/step-worker` 门禁与 `full` 确认。
 - **仅历史 v0.1.1 实测**：Linux Desktop 设置面板、斜杠门禁和真实 `step` CLI（`0.1.8`）的状态、只读与临时仓库写入冒烟链路。
 - **未验证边界**：
   - Windows 子进程树（Job Object）清理、隔离环境下的 `full` profile、macOS/Windows 桌面 UI，以及真实账号下的实际计费或额度节省比例。

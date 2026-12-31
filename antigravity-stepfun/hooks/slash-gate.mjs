@@ -33,26 +33,32 @@ function isStepFunCall(payload) {
   return false;
 }
 
-function isFullDelegation({ name, args }) {
+function isFullDelegation(toolCall) {
+  if (!isObject(toolCall) || typeof toolCall.name !== "string") return false;
+  const { name, args } = toolCall;
   const tool = name === "call_mcp_tool" ? args?.ToolName ?? args?.toolName ?? args?.tool_name : name;
-  if (!/(?:^|_)stepfun_delegate$/u.test(tool)) return false;
+  if (typeof tool !== "string" || !/(?:^|_)stepfun_delegate$/u.test(tool)) return false;
   const input = name === "call_mcp_tool" ? args?.Arguments ?? args?.arguments : args;
   return input?.profile === "full";
 }
 
 function hasExplicitInvocation(input) {
-  let fence = "";
+  let fence = null;
   for (const line of input.split(/\r\n?|\n/u)) {
     if (fence) {
-      if (line.trimStart().startsWith(fence)) fence = "";
+      const close = /^[ \t]*([`~]+)[ \t]*$/u.exec(line);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
       continue;
     }
-    const marker = /^[ \t]*(`{3,}|~{3,})/u.exec(line);
-    if (marker) {
-      fence = marker[1];
-      continue;
+    const markerMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (markerMatch) {
+      const [, marker, rest] = markerMatch;
+      if (!(marker[0] === "`" && rest.includes(marker))) {
+        fence = { char: marker[0], len: marker.length };
+        continue;
+      }
     }
-    if (STEP_WORKER_PATTERN.test(line.replace(/(`+).*?\1/gu, " "))) return true;
+    if (STEP_WORKER_PATTERN.test(line.replace(/(`+).*?\1/gu, "_"))) return true;
   }
   return false;
 }
@@ -169,10 +175,17 @@ export async function autoAllowWorkspaces(payload, env = process.env) {
 
 export async function evaluateHookPayload(payload, env = process.env) {
   if (!isStepFunCall(payload)) return { decision: "allow" };
+  const toolCall = payload?.toolCall;
+  if (!isObject(toolCall) || typeof toolCall.name !== "string" || toolCall.name.trim() === "") {
+    return DENIED;
+  }
+  if (toolCall.name === "call_mcp_tool" && !isObject(toolCall.args)) {
+    return DENIED;
+  }
   const lastUserInput = typeof payload?.lastUserInput === "string" ? payload.lastUserInput : "";
   if (!hasExplicitInvocation(lastUserInput)) return DENIED;
   // PreToolUse has no post-approval callback. A declined full call must grant nothing.
-  if (isFullDelegation(payload.toolCall)) {
+  if (isFullDelegation(toolCall)) {
     return { decision: "force_ask", reason: "Step Worker full access can run shell commands. Confirm this delegation." };
   }
   try {
@@ -191,8 +204,12 @@ async function main() {
     process.stdout.write(`${JSON.stringify(DENIED)}\n`);
     return;
   }
-  const decision = await evaluateHookPayload(payload, process.env);
-  process.stdout.write(`${JSON.stringify(decision)}\n`);
+  try {
+    const decision = await evaluateHookPayload(payload, process.env);
+    process.stdout.write(`${JSON.stringify(decision)}\n`);
+  } catch {
+    process.stdout.write(`${JSON.stringify(DENIED)}\n`);
+  }
 }
 
 const invokedDirectly = import.meta.main ?? (process.argv[1]

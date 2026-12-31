@@ -16,7 +16,7 @@
 
 ### Settings Sidecar 与配置摘要
 
-- 宿主管理模式下，Sidecar UI 与 API 均要求 query token 或 `X-Sidecar-Token`；未提供有效宿主令牌时返回 503。未授权响应不会包含真实 token。
+- Sidecar 在受信任的 loopback `Host`（`127.0.0.1`、`localhost`、`[::1]`）上提供 `/ui.html` 并注入 boot token；`/api/*` 始终使用恒定时间比对（`timingSafeEqual`）校验 `X-Sidecar-Token`（优先使用宿主注入令牌，宿主未注入时自动生成进程级随机 session token）。`OPTIONS` 预检在鉴权前处理。未授权响应不会包含真实 token。
 - Sidecar 仅接受 loopback Host 与同源 Origin，不使用通配符 CORS；boot 数据经过脚本转义并禁止 Referer 泄漏。
 - Sidecar 与 Hook 共用状态目录和跨进程设置锁，仅原子替换共享 `settings.json`，不回写安装目录。新文件默认 `0600`，已有文件保留权限。自动信任保留已有工作区，不覆盖损坏或类型错误的设置文件。私有存储模式不提供 MCP 热更新。
 - Sidecar 最多同时运行 4 个认证检查，超出返回 HTTP 429；请求断开或 Sidecar 关闭时取消对应检查。
@@ -117,7 +117,7 @@
 | export 不生效 | GUI 进程可能不继承 shell；检查当前清单加载的启动配置及共享设置覆盖值。使用全局 **Step Worker Settings** 面板保存后下一次调用生效；手动改 JSON 后完全重启 Desktop |
 | 并发数调整未生效 | 检查 `STEPFUN_MAX_CONCURRENCY` 是否在 `1..20` 内；通过 **Step Worker Settings** 面板保存会在下一次调用生效，手动改 JSON 需完全重启 Desktop |
 | delegate 返回 PATH_NOT_ALLOWED | `cwd` 是否绝对、存在、realpath 后仍在白名单内；新项目首次只读或工作区写入默认自动加入（`STEPFUN_AUTO_ALLOW_WORKSPACE=true`）；`full` 需预先在 **Step Worker Settings** 面板添加 |
-| 设置面板返回 503 或提示私有存储 | 分别检查宿主令牌是否可用、`${PLUGIN_DATA}` 是否展开、`STEPFUN_STATE_DIR` 是否指向 MCP 和 Sidecar 共享的目录；不要将插件安装目录用作数据目录 |
+| 设置面板提示私有存储 | 检查 `${PLUGIN_DATA}` 是否展开、`STEPFUN_STATE_DIR` 是否指向 MCP 和 Sidecar 共享的目录；不要将插件安装目录用作数据目录 |
 | 返回 CLI_NOT_FOUND | 可执行文件路径、权限、Desktop 用户 PATH（自动探测 POSIX 与 Windows 常见安装路径，仍找不到可设 `STEPFUN_STEP_BIN`） |
 | 返回 AUTH_REQUIRED | 在真实终端运行 `step login` 后重试 status；不要粘贴认证输出 |
 | status 成功但模型调用失败 | status 只证明 CLI 可报告状态，不证明模型、额度或计费通道可用 |

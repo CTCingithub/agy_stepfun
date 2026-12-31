@@ -1,7 +1,7 @@
-import path from "node:path";
 import { THINKING_LEVELS } from "./contract.mjs";
 import { resolveModelThinking } from "./argv.mjs";
 import { ServiceError } from "./errors.mjs";
+import { isAbsolutePlatformPath } from "./executable-paths.mjs";
 
 const DELEGATE_KEYS = new Set(["prompt", "cwd", "model", "effort", "thinking", "profile", "approvalMode", "timeoutMs"]);
 const PROFILES = new Set(["read-only", "workspace-write", "full"]);
@@ -47,8 +47,7 @@ export function validateToolArguments(tool, value, config, platform = process.pl
   if (args.prompt.startsWith("@")) {
     throw invalid("prompt must not start with an @file reference. Describe the task and file path in words.");
   }
-  const pathApi = platform === "win32" ? path.win32 : path.posix;
-  if (!pathApi.isAbsolute(args.cwd)) {
+  if (!isAbsolutePlatformPath(args.cwd, platform)) {
     throw invalid("cwd must be an absolute path.");
   }
 

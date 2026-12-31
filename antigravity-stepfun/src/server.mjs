@@ -21,6 +21,7 @@ import { StepFunService } from "./service.mjs";
 export const MAX_INPUT_FRAME_BYTES = 1024 * 1024;
 export const MAX_REQUEST_ID_LENGTH = 64;
 export const MAX_ACTIVE_CALLS = 20;
+export const MAX_BATCH_ITEMS = 100;
 const BATCH_PROTOCOL_VERSION = "2025-03-26";
 
 function isObject(value) {
@@ -84,6 +85,7 @@ export function createMcp(options = {}) {
   const frameLimit = options.frameLimit ?? MAX_INPUT_FRAME_BYTES;
   const requestIdLimit = options.requestIdLimit ?? MAX_REQUEST_ID_LENGTH;
   const maxActiveCalls = options.maxActiveCalls ?? MAX_ACTIVE_CALLS;
+  const maxBatchItems = options.maxBatchItems ?? MAX_BATCH_ITEMS;
   const outputHighWaterBytes = options.outputHighWaterBytes ?? MAX_INPUT_FRAME_BYTES;
   const maxOutputQueueBytes = options.maxOutputQueueBytes ?? 4 * MAX_INPUT_FRAME_BYTES;
   const maxDeferredInputBytes = options.maxDeferredInputBytes ?? frameLimit;
@@ -335,7 +337,7 @@ export function createMcp(options = {}) {
       for (const item of message) {
         if (isCancellation(item) && applyCancellation(item.params.requestId)) cancelled.add(item);
       }
-      if (cancelled.size > 0 && cancelled.size === message.length) return;
+      if (message.length > 0 && message.every(isCancellation)) return;
     } else if (handleCancellation(message)) return;
     // Cancellation consumes no deferred storage, even when the queue is full.
     if (deferredInputBytes + bytes > maxDeferredInputBytes) {
@@ -372,7 +374,10 @@ export function createMcp(options = {}) {
       if (newline === -1) {
         if (discardingFrame) {
           inputBuffer = Buffer.alloc(0);
-        } else if (inputBuffer.length > frameLimit) {
+        } else if (
+          inputBuffer.length > frameLimit + 1
+          || (inputBuffer.length === frameLimit + 1 && inputBuffer[frameLimit] !== 13)
+        ) {
           discardingFrame = true;
           inputBuffer = Buffer.alloc(0);
         }
@@ -421,7 +426,13 @@ export function createMcp(options = {}) {
         return;
       }
       if (message.every(isCancellation)) {
-        for (const item of message) handleCancellation(item);
+        for (const item of message) {
+          if (!wasCancelled(item)) handleCancellation(item);
+        }
+        return;
+      }
+      if (message.length > maxBatchItems) {
+        send(rpcError(null, -32600, "Invalid Request: batch exceeds maximum size."));
         return;
       }
       if (activeBatches >= maxActiveCalls) {

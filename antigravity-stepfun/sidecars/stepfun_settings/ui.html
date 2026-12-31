@@ -370,6 +370,7 @@
     let lastSettingsFile = "";
     let lastLogFile = "";
     let lastLogBytes = 0;
+    let lastSavedDefaultModel = "";
 
     const I18N = {
       en: {
@@ -677,7 +678,8 @@
           })
         });
         allowedModelsList = splitModelsText(saved.settings?.STEPFUN_ALLOWED_MODELS || "");
-        renderModelChips(saved.settings?.STEPFUN_DEFAULT_MODEL || "");
+        lastSavedDefaultModel = saved.settings?.STEPFUN_DEFAULT_MODEL || "";
+        renderModelChips(lastSavedDefaultModel);
         showSettingsResult(saved, "modelsSavedMsg");
       } catch (err) {
         allowedModelsList = prevList;
@@ -810,7 +812,8 @@
       els.uiLang.value = currentLang;
       allowedModelsList = splitModelsText(s.STEPFUN_ALLOWED_MODELS || "");
       els.modelInput.value = "";
-      els.defaultModelInput.value = s.STEPFUN_DEFAULT_MODEL || "";
+      lastSavedDefaultModel = s.STEPFUN_DEFAULT_MODEL || "";
+      els.defaultModelInput.value = lastSavedDefaultModel;
       els.defaultEffort.value = Object.hasOwn(s, "STEPFUN_DEFAULT_EFFORT") ? s.STEPFUN_DEFAULT_EFFORT : "auto";
       const conc = s.STEPFUN_MAX_CONCURRENCY || "2";
       els.maxConcurrencyRange.value = conc;
@@ -885,9 +888,10 @@
     });
     els.defaultModelSelect.addEventListener("change", () => {
       const prevList = [...allowedModelsList];
+      const prevDefault = lastSavedDefaultModel;
       const nextDefault = els.defaultModelSelect.value;
       renderModelChips(nextDefault);
-      void persistModelSelection(prevList, nextDefault);
+      void persistModelSelection(prevList, prevDefault);
     });
     els.btnRefresh.addEventListener("click", () => { clearBanner(); void loadSettings(); });
     els.btnCheckAuth.addEventListener("click", () => void checkAuth());

@@ -91,6 +91,7 @@ Delegate calls require a platform-absolute `cwd` (including Windows drive-letter
 | `STEPFUN_MAX_STDERR_BYTES` | `65536` | Maximum retained CLI stderr |
 | `STEPFUN_ENABLE_RETRY` | `false` | Opt-in bounded retry (`true` only) for eligible pre-start spawn errors |
 | `STEPFUN_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
+| `STEPFUN_UI_LANG` | `en` | Settings panel UI language (`en` or `zh-CN`) |
 | `STEPFUN_STATE_DIR` | `${PLUGIN_DATA}/state` | Stores non-sensitive `settings.json` for live hot-reload |
 | `STEPFUN_LOG_DIR` | `${PLUGIN_DATA}/logs` | Stores sanitized `step-worker.log` (2 MiB auto-rotation; never prompts, output, or credentials) |
 

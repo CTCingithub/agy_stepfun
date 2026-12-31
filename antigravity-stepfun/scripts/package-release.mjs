@@ -117,7 +117,9 @@ for (const [command, args] of [
   [process.execPath, ["--check", "scripts/benchmark.mjs"]],
   [process.execPath, ["--check", "scripts/package-release.mjs"]],
   [process.execPath, ["--check", "scripts/release-files.mjs"]],
+  [process.execPath, ["--check", "scripts/manage-plugin.mjs"]],
   [process.execPath, ["--check", "scripts/upgrade.mjs"]],
+  [process.execPath, ["--check", "sidecars/stepfun_settings/settings-lock.mjs"]],
   [process.execPath, ["--check", "sidecars/stepfun_settings/server.mjs"]]
 ]) {
   const result = run(command, args);

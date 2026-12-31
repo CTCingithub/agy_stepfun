@@ -431,7 +431,10 @@ test("upgrade merges custom MCP settings and hooks without exposing them in summ
     doc.mcpServers.other = otherServer;
     await writeJson(file, doc);
   }
-  await writeJson(path.join(target, "sidecars", "stepfun_settings", "sidecar.json"), { command: "/opt/sidecar-node" });
+  await writeJson(path.join(target, "sidecars", "stepfun_settings", "sidecar.json"), {
+    command: "/opt/sidecar-node",
+    env: { STEPFUN_STATE_DIR: "/custom/state" }
+  });
 
   const gate = "step-worker-slash-gate";
   const hooksPath = path.join(target, "hooks.json");
@@ -485,6 +488,9 @@ test("upgrade merges custom MCP settings and hooks without exposing them in summ
     assert.deepEqual(merged["user-hooks"], hooks["user-hooks"]);
     const status = await runPluginAction("status", { target }, context);
     assert.equal(status.hookCommand, hookCommand);
+    const mergedSidecar = await readJson(path.join(target, "sidecars", "stepfun_settings", "sidecar.json"));
+    assert.equal(mergedSidecar.env.STEPFUN_STATE_DIR, "/custom/state");
+    assert.equal(mergedSidecar.env.STEPFUN_LOG_DIR, "${PLUGIN_DATA}/logs");
     assert.doesNotMatch(JSON.stringify(status), /not-for-summary|redact-me|before\.mjs|user-hook\.mjs/);
   }
 });

@@ -42,7 +42,7 @@ async function activeTickets(directory) {
 
 function compareTickets(left, right) {
   if (left.number !== right.number) return left.number - right.number;
-  return left.name < right.name ? -1 : 1;
+  return left.name < right.name ? -1 : (left.name > right.name ? 1 : 0);
 }
 
 // Lamport's bakery algorithm: publish intent before reading the maximum number,

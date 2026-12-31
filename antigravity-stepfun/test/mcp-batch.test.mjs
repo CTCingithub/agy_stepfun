@@ -390,3 +390,25 @@ test("the 1 MiB limit applies to the whole batch line and preserves the next fra
   assert.equal(h.writes.shift().error.code, -32700);
   assert.deepEqual(h.writes.shift(), [{ jsonrpc: "2.0", id: "after", result: {} }]);
 });
+
+test("unmatched cancellation-only batch consumes no deferred bytes under backpressure", async (t) => {
+  // Larger than notifications/initialized (69 bytes), smaller than the cancel batch (~166 bytes).
+  const h = harness(t, { blocked: true, maxDeferredInputBytes: 128 });
+  await initialize(h);
+  h.send(rpc("blocked", "ping"));
+  h.send([notification("notifications/cancelled", { requestId: "missing-id-".repeat(8) })]);
+  await nextTurn();
+  assert.equal(h.server.closing, false);
+  h.callbacks.shift()();
+  await nextTurn();
+  assert.equal(h.server.inputPaused, false);
+});
+
+test("batch exceeding maxBatchItems is rejected with Invalid Request", async (t) => {
+  const h = harness(t, { maxBatchItems: 3 });
+  await initialize(h);
+  h.send([rpc(1, "ping"), rpc(2, "ping"), rpc(3, "ping"), rpc(4, "ping")]);
+  await nextTurn();
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].error.code, -32600);
+});

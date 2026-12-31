@@ -29,20 +29,18 @@ English | [简体中文](README.zh-CN.md)
 - **Node.js 24+**
 - **Step Code CLI (`step`)** installed and authenticated on your machine (`step login`, verified with `step auth check --provider step --json --no-refresh`)
 
-### Option A: Install from GitHub Release (`v0.1.1`)
+### Option A: Install from GitHub Release (`v0.1.2`)
 
-Download `antigravity-stepfun-0.1.1.tgz` from [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1), extract it, and run the cross-platform installer:
+Download `antigravity-stepfun-0.1.2.tgz` from [GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.2), extract it, and run the cross-platform installer:
 
 ```bash
-tar -xzf antigravity-stepfun-0.1.1.tgz
+tar -xzf antigravity-stepfun-0.1.2.tgz
 node package/scripts/manage-plugin.mjs install --pin-node
 # Optional: pre-seed allowed models and workspace roots at install time
 # node package/scripts/manage-plugin.mjs install --models "step-5" --roots "/path/to/workspace" --pin-node
 ```
 
 ### Option B: Install from Source
-
-The current source is **0.1.2** (unpublished); the linked release above is **0.1.1**. This version stops rewriting the read-only plugin bundle when settings change.
 
 ```bash
 git clone git@github.com:CTCingithub/agy_stepfun.git
@@ -66,7 +64,7 @@ node ~/.gemini/config/plugins/antigravity-stepfun/scripts/upgrade.mjs
 node ~/.gemini/config/plugins/antigravity-stepfun/scripts/manage-plugin.mjs status
 ```
 
-Fully quit and restart Antigravity Desktop after installing, upgrading, or uninstalling. See [Desktop Installation & Configuration](antigravity-stepfun/docs/desktop-installation.md) for Windows PowerShell, macOS Homebrew, Linux, and workspace-scoped install commands.
+Fully quit and restart Antigravity Desktop after installing, upgrading, or uninstalling (on Windows, quit Desktop before upgrading or uninstalling to avoid file locks). See [Desktop Installation & Configuration](antigravity-stepfun/docs/desktop-installation.md) for Windows PowerShell, macOS Homebrew, Linux, and workspace-scoped install commands.
 
 ## Usage
 
@@ -98,10 +96,10 @@ Open **Step Worker Settings** from the Desktop auxiliary pane (`+` menu) or via 
 
 ## Verification & Release Status
 
-- **Published release**: [`v0.1.1` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.1) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
-- **Source 0.1.2**:
-  - Automated `npm run check`, `npm test`, `npm run test:integration`, `npm run bench`, and `npm run package:release` suites (against fake CLI / local harness).
-  - Recheck Sidecar token/Origin handling, shared state, `/step-worker` and `full` confirmation in the target Desktop host before upgrading.
+- **Published release**: [`v0.1.2` on GitHub Releases](https://github.com/CTCingithub/agy_stepfun/releases/tag/v0.1.2) (`antigravity-stepfun/package.json` is `"private": true`; nothing is published to npm).
+- **Release `v0.1.2` verification**:
+  - Automated `npm run check`, `npm test`, `npm run test:integration`, `npm run bench`, and `npm run package:release` suites (against fake CLI / local harness), plus `PLUGIN_ROOT`/`PLUGIN_DATA` isolation tests.
+  - Recheck Sidecar UI/API auth, shared state, `/step-worker` and `full` confirmation in the target Desktop host after restarting.
 - **Historical v0.1.1 only**: Linux Desktop settings UI, slash gate and real `step` CLI (`0.1.8`) status, read-only and temporary-repository workspace-write smoke runs.
 - **Unverified**:
   - Windows descendant-process cleanup (Job Object / process tree), isolated `full` profile execution, macOS/Windows Desktop UI, and real-account billing or credit-savings ratios.

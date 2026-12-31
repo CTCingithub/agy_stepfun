@@ -102,3 +102,23 @@ test("status result keeps the config captured before an in-flight update", async
     defaultEffort: "low"
   });
 });
+
+test("in-flight delegate does not crash when hot reload sets config error", async () => {
+  const service = new StepFunService(loadConfig(oldEnv), {
+    env: oldEnv,
+    runner: async () => cliResult({ text: "ok" })
+  });
+  const origAcquire = service.acquireWriteLock.bind(service);
+  service.acquireWriteLock = async (...args) => {
+    const release = await origAcquire(...args);
+    service.updateConfig(undefined, new Error("broken hot reload"), oldEnv);
+    return release;
+  };
+  const result = await service.execute(
+    "stepfun_delegate",
+    { ...delegate("write"), profile: "workspace-write", approvalMode: "allow" },
+    { requestId: 5 }
+  );
+  assert.equal(result.status, "ok");
+  assert.equal(result.result.text, "ok");
+});

@@ -96,22 +96,22 @@ export function resolveStepBin(rawBin, env = process.env, {
 
   if (platform === "win32") return resolveWindowsStepBin(env, cwd, isExecutable);
 
-  const pathDirs = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const pathDirs = (env.PATH ?? "").split(":").filter(Boolean);
   for (const dir of pathDirs) {
-    if (isExecutableFile(path.join(dir, "step"))) return "step";
+    if (isExecutable(path.posix.join(dir, "step"))) return "step";
   }
 
   const candidates = [];
   if (typeof env.HOME === "string" && env.HOME.length > 0) {
     candidates.push(
-      path.join(env.HOME, ".stepcode", "bin", "step"),
-      path.join(env.HOME, ".local", "bin", "step")
+      path.posix.join(env.HOME, ".stepcode", "bin", "step"),
+      path.posix.join(env.HOME, ".local", "bin", "step")
     );
   }
   candidates.push("/opt/homebrew/bin/step", "/usr/local/bin/step");
 
   for (const candidate of candidates) {
-    if (isExecutableFile(candidate)) return candidate;
+    if (isExecutable(candidate)) return candidate;
   }
   return "step";
 }
@@ -287,7 +287,14 @@ export function readPluginBaseline(env, pluginRoot = env.PLUGIN_ROOT) {
       // Never import roots from another launcher when the selected template is unavailable.
     }
   }
-  return applySettingsOverrides(template, stringSettings(env, LAUNCH_SETTING_KEYS));
+  const envSettings = stringSettings(env, LAUNCH_SETTING_KEYS);
+  const merged = applySettingsOverrides(template, envSettings);
+  if (Object.hasOwn(envSettings, "STEPFUN_DEFAULT_EFFORT") && Object.hasOwn(envSettings, "STEPFUN_DEFAULT_THINKING")) {
+    // Preserve both keys so loadConfig() still detects conflicting launch settings.
+    merged.STEPFUN_DEFAULT_EFFORT = envSettings.STEPFUN_DEFAULT_EFFORT;
+    merged.STEPFUN_DEFAULT_THINKING = envSettings.STEPFUN_DEFAULT_THINKING;
+  }
+  return merged;
 }
 
 export function resolveSettingsFilePath(env = process.env) {
@@ -345,14 +352,14 @@ export function validateSettingsObject(parsed) {
 }
 
 export function readSettingsOverrides(settingsFile) {
-  if (!settingsFile) return { exists: false, mtimeMs: 0, size: 0, values: {} };
+  if (!settingsFile) return { exists: false, signature: "0:0:0", mtimeMs: 0, size: 0, values: {} };
   let stats;
   let raw;
   try {
     stats = statSync(settingsFile);
     raw = readFileSync(settingsFile, "utf8");
   } catch (error) {
-    if (error?.code === "ENOENT") return { exists: false, mtimeMs: 0, size: 0, values: {} };
+    if (error?.code === "ENOENT") return { exists: false, signature: "0:0:0", mtimeMs: 0, size: 0, values: {} };
     throw configError("Failed to read StepFun settings file.");
   }
   let parsed;

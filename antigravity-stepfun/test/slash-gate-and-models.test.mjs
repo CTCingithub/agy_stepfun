@@ -348,14 +348,44 @@ test("auto-allow writes preserve restrictive POSIX file modes", { skip: process.
   const mcpFile = path.join(pluginDir, "mcp_config.json");
   await cp(path.join(candidateRoot, "mcp_config.json"), mcpFile);
   await chmod(mcpFile, 0o600);
+  const settingsFile = path.join(pluginData, "state", "settings.json");
 
   const result = await autoAllowWorkspaces(
     { workspacePaths: [projectDir] },
     { PLUGIN_ROOT: pluginDir, PLUGIN_DATA: pluginData }
   );
   assert.equal(result.updated, true);
-  assert.equal((await stat(path.join(pluginData, "state", "settings.json"))).mode & 0o777, 0o600);
+  assert.equal((await stat(settingsFile)).mode & 0o777, 0o600);
   assert.equal((await stat(mcpFile)).mode & 0o777, 0o600);
+
+  await chmod(settingsFile, 0o640);
+  const projectTwo = path.join(work, "project-two");
+  await mkdir(projectTwo, { recursive: true });
+  const updated = await autoAllowWorkspaces(
+    { workspacePaths: [projectTwo] },
+    { PLUGIN_ROOT: pluginDir, PLUGIN_DATA: pluginData }
+  );
+  assert.equal(updated.updated, true);
+  assert.equal((await stat(settingsFile)).mode & 0o777, 0o640);
+});
+
+test("slash gate fails closed on malformed toolCall and handles inline/fenced markdown cleanly", async () => {
+  for (const payload of [
+    { lastUserInput: "/step-worker check" },
+    { toolCall: null, lastUserInput: "/step-worker check" },
+    { toolCall: {}, lastUserInput: "/step-worker check" },
+    { toolCall: { name: "call_mcp_tool", args: null }, lastUserInput: "/step-worker check" },
+    { toolCall: { name: "stepfun_status", args: {} }, lastUserInput: "`not a command` /step-worker" },
+    { toolCall: { name: "stepfun_status", args: {} }, lastUserInput: "```\n/step-worker check\n```ts\n/step-worker still inside" }
+  ]) {
+    const decision = await evaluateHookPayload(payload, {});
+    assert.equal(decision.decision, "deny");
+  }
+  const afterInlineFence = await evaluateHookPayload({
+    toolCall: { name: "stepfun_status", args: {} },
+    lastUserInput: "```foo```\n/step-worker check"
+  }, {});
+  assert.equal(afterInlineFence.decision, "allow");
 });
 
 test("MCP and auto-allow resolve the same host state and retain existing roots", async (t) => {

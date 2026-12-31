@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { THINKING_LEVELS } from "../../contracts/index.mjs";
 import { statusArgv } from "../../src/argv.mjs";
 import {
   DEFAULT_MAX_CONCURRENCY,
@@ -65,11 +66,18 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost"]);
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+function tokensEqual(actual, expected) {
+  if (typeof actual !== "string" || typeof expected !== "string" || !actual || !expected) return false;
+  const a = createHash("sha256").update(actual).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
 
 function isTrustedHost(hostHeader, port) {
   if (typeof hostHeader !== "string") return false;
-  const match = /^(127\.0\.0\.1|localhost)(?::(\d+))?$/iu.exec(hostHeader);
+  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/iu.exec(hostHeader);
   if (!match) return false;
   const hostPort = match[2] === undefined ? 80 : Number(match[2]);
   return Number.isInteger(hostPort) && hostPort === port;
@@ -206,8 +214,9 @@ function normalizeCandidateSettings(rawInput, currentEnv, existingOverrides = {}
       : [];
     const currentDef = normalized.STEPFUN_DEFAULT_MODEL.trim();
     const sep = currentDef.lastIndexOf(":");
-    const baseDef = sep > 0 ? currentDef.slice(0, sep) : currentDef;
-    if (nextModels.length > 0 && (!currentDef || !nextModels.includes(baseDef))) {
+    const suffix = sep > 0 ? currentDef.slice(sep + 1) : "";
+    const baseDef = sep > 0 && THINKING_LEVELS.includes(suffix) ? currentDef.slice(0, sep) : currentDef;
+    if (nextModels.length > 0 && (!currentDef || (!nextModels.includes(currentDef) && !nextModels.includes(baseDef)))) {
       normalized.STEPFUN_DEFAULT_MODEL = nextModels[0];
       persisted.STEPFUN_DEFAULT_MODEL = nextModels[0];
     } else if (nextModels.length === 0 && currentDef) {
@@ -276,14 +285,14 @@ export function createSettingsSidecar(options = {}) {
   if (!Number.isInteger(listenPort) || listenPort < 0 || listenPort > 65535) {
     throw new Error("Invalid Antigravity Sidecar port.");
   }
-  const uiAuth = [
+  const explicitAuth = [
     options.token,
     env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
     env.ANTIGRAVITY_SIDECAR_AUTH_TOKEN,
     env.ANTIGRAVITY_SIDECAR_WEB_TOKEN
   ].map((value) => String(value ?? "").trim()).find(Boolean) ?? "";
-  const managedByHost = env.PLUGIN_ROOT !== undefined || env.PLUGIN_DATA !== undefined
-    || env.ANTIGRAVITY_SIDECAR_WEB_PORT !== undefined || env.ANTIGRAVITY_EXECUTABLE_DATA_DIR !== undefined;
+  // Fall back to a per-process session token when the host does not inject one.
+  const uiAuth = explicitAuth || randomBytes(24).toString("hex");
 
   const computeState = ({ includeOverrides = true } = {}) => {
     let overrideInfo = { exists: false, values: {} };
@@ -299,7 +308,7 @@ export function createSettingsSidecar(options = {}) {
     const launchEnv = { ...env, ...baseline };
     const mergedEnv = applySettingsOverrides(launchEnv, overrideInfo.values);
     const settings = { ...DEFAULT_VALUES, ...baseline, ...overrideInfo.values };
-    if (!overrideInfo.values.STEPFUN_DEFAULT_EFFORT && baseline.STEPFUN_DEFAULT_THINKING) {
+    if (!Object.hasOwn(overrideInfo.values, "STEPFUN_DEFAULT_EFFORT") && baseline.STEPFUN_DEFAULT_THINKING) {
       settings.STEPFUN_DEFAULT_EFFORT = baseline.STEPFUN_DEFAULT_THINKING;
     }
     delete settings.STEPFUN_DEFAULT_THINKING;
@@ -341,12 +350,11 @@ export function createSettingsSidecar(options = {}) {
   };
 
   const hasValidHeader = (req, urlObj) => {
-    if (!uiAuth) return true;
     const headerVal = typeof req.headers["x-sidecar-token"] === "string"
       ? req.headers["x-sidecar-token"].trim()
       : "";
     const queryVal = urlObj.searchParams.get("token")?.trim() || "";
-    return headerVal === uiAuth || queryVal === uiAuth;
+    return tokensEqual(headerVal, uiAuth) || tokensEqual(queryVal, uiAuth);
   };
 
   let settingsMutationQueue = Promise.resolve();
@@ -374,17 +382,7 @@ export function createSettingsSidecar(options = {}) {
       sendJson(res, 200, { ok: true, service: "stepfun_settings" });
       return;
     }
-    if (managedByHost && !uiAuth) {
-      sendJson(res, 503, { ok: false, code: "CONFIG_ERROR", error: "The host Sidecar token is unavailable." });
-      return;
-    }
     setCorsHeaders(req, res);
-
-    const isUi = pathname === "/" || pathname === "/ui.html";
-    if ((pathname.startsWith("/api/") || isUi) && !hasValidHeader(req, urlObj)) {
-      sendJson(res, 401, { ok: false, error: "Unauthorized" });
-      return;
-    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -392,6 +390,7 @@ export function createSettingsSidecar(options = {}) {
       return;
     }
 
+    const isUi = pathname === "/" || pathname === "/ui.html";
     if (req.method === "GET" && isUi) {
       try {
         const html = readFileSync(uiHtmlPath, "utf8");
@@ -406,6 +405,11 @@ export function createSettingsSidecar(options = {}) {
         res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Failed to load UI.");
       }
+      return;
+    }
+
+    if (pathname.startsWith("/api/") && !hasValidHeader(req, urlObj)) {
+      sendJson(res, 401, { ok: false, error: "Unauthorized" });
       return;
     }
 
@@ -587,6 +591,7 @@ export function createSettingsSidecar(options = {}) {
   return {
     server,
     settingsFile,
+    token: uiAuth,
     start: () => new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(listenPort, BIND_HOST, () => {

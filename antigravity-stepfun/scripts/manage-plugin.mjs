@@ -98,7 +98,7 @@ export function parseCliArgs(argv) {
         throw new Error(`Unexpected positional argument: ${token}`);
       }
       if (!["install", "upgrade", "update", "uninstall", "status"].includes(token)) {
-        throw new Error(`Unknown action "${token}". Expected install, upgrade, or uninstall.`);
+        throw new Error(`Unknown action "${token}". Expected install, upgrade, uninstall, or status.`);
       }
       action = token === "update" ? "upgrade" : token;
       continue;
@@ -126,7 +126,7 @@ export function parseCliArgs(argv) {
     throw new Error(`Unknown option: ${flag}`);
   }
   if (!action) {
-    throw new Error("Missing action. Expected install, upgrade, or uninstall.");
+    throw new Error("Missing action. Expected install, upgrade, uninstall, or status.");
   }
   return { help: false, action, options };
 }
@@ -369,6 +369,12 @@ export function mergeSidecarDocument({
   const existingCmd = typeof existingSidecar?.command === "string" && existingSidecar.command.trim() !== ""
     ? existingSidecar.command.trim()
     : undefined;
+  if (preserveExisting && existingSidecar?.env && typeof existingSidecar.env === "object" && !Array.isArray(existingSidecar.env)) {
+    const preservedEnv = Object.fromEntries(
+      Object.entries(existingSidecar.env).filter(([, value]) => typeof value === "string")
+    );
+    nextSidecar.env = { ...(nextSidecar.env ?? {}), ...preservedEnv };
+  }
   const pinnedNode = commandOverride
     || (preserveExisting ? (existingCmd && existingCmd !== "node" ? existingCmd : existingMcpCommand) : undefined);
   if (pinnedNode && pinnedNode !== "node") {
@@ -422,6 +428,11 @@ function validateConfigFromEnv(env, sourceRoot) {
   return loadConfig(expanded);
 }
 
+const VERIFY_BASE_ENV_KEYS = [
+  "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "COMSPEC",
+  "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "PATHEXT", "APPDATA", "LOCALAPPDATA"
+];
+
 function verifyInstalledServer(pluginDir, envConfig) {
   const pluginData = mkdtempSync(path.join(path.dirname(pluginDir), "verify-data-"));
   const requests = [
@@ -434,7 +445,10 @@ function verifyInstalledServer(pluginDir, envConfig) {
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }
   ];
-  const expandedEnv = { ...process.env, STEPFUN_SETTINGS_FILE: "", STEPFUN_DEFAULT_THINKING: "" };
+  const expandedEnv = { STEPFUN_SETTINGS_FILE: "", STEPFUN_DEFAULT_THINKING: "" };
+  for (const key of VERIFY_BASE_ENV_KEYS) {
+    if (process.env[key] !== undefined) expandedEnv[key] = process.env[key];
+  }
   for (const [key, value] of Object.entries(envConfig)) {
     expandedEnv[key] = String(value)
       .replaceAll("${PLUGIN_ROOT}", pluginDir)
