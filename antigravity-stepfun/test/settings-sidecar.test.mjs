@@ -1110,3 +1110,75 @@ test("partial allowed-models save preserves a non-thinking :tag default model", 
   })).json();
   assert.equal(partial.settings.STEPFUN_DEFAULT_MODEL, "custom:v2");
 });
+
+test("sidecar accepts reverse-proxied loopback hosts and desktop webview origins while rejecting external domains", async (t) => {
+  const work = await makeTempDir(t, "sidecar-proxy-origin-");
+  const sidecar = createSettingsSidecar({
+    pluginRoot: work,
+    settingsFile: path.join(work, "settings.json"),
+    env: {}
+  });
+  const { port } = await sidecar.start();
+  t.after(() => sidecar.close());
+
+  const send = (method, reqPath, headers) => new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port,
+      method,
+      path: reqPath,
+      agent: false,
+      headers
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString("utf8")
+      }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+  for (const host of ["localhost:5387", "127.0.0.1:44444", "localhost", "sidecar.localhost:5387", "[::1]:5387"]) {
+    assert.equal((await send("GET", "/health", { Host: host })).status, 200, host);
+    assert.equal((await send("GET", "/ui.html", { Host: host })).status, 200, host);
+    assert.equal((await send("GET", "/api/settings", { Host: host, "X-Sidecar-Token": sidecar.token })).status, 200, host);
+  }
+
+  for (const origin of [
+    "http://localhost:5387",
+    "https://127.0.0.1:5387",
+    "http://sidecar.localhost:5387",
+    "vscode-webview://step-worker",
+    "app://antigravity",
+    "antigravity://panel",
+    "file://"
+  ]) {
+    const uiRes = await send("GET", "/ui.html", { Host: "localhost:5387", Origin: origin });
+    assert.equal(uiRes.status, 200, origin);
+    const optRes = await send("OPTIONS", "/api/settings", { Host: "localhost:5387", Origin: origin });
+    assert.equal(optRes.status, 204, origin);
+    assert.equal(optRes.headers["access-control-allow-origin"], origin);
+    const apiRes = await send("GET", "/api/settings", {
+      Host: "localhost:5387",
+      Origin: origin,
+      "X-Sidecar-Token": sidecar.token
+    });
+    assert.equal(apiRes.status, 200, origin);
+  }
+
+  for (const host of ["evil.example:5387", "localhost.evil.example:5387", "127.0.0.1:99999"]) {
+    const res = await send("GET", "/ui.html", { Host: host });
+    assert.equal(res.status, 403, host);
+    assert.equal(res.body.includes(sidecar.token), false);
+  }
+
+  for (const origin of ["https://evil.example", "http://localhost.evil.example:5387", "null", "http://user:pass@localhost:5387"]) {
+    const res = await send("GET", "/ui.html", { Host: "localhost:5387", Origin: origin });
+    assert.equal(res.status, 403, origin);
+    assert.equal(res.body.includes(sidecar.token), false);
+  }
+});

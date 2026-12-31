@@ -85,3 +85,38 @@ test("settings UI retains a non-first default model through refresh and unrelate
   assert.equal(byId("defaultModelSelect").value, "model-a");
   context.fetch = origFetch;
 });
+
+test("settings UI prefers injected boot auth token over URL query token", async () => {
+  const html = await readFile(new URL("../sidecars/stepfun_settings/ui.html", import.meta.url), "utf8");
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const elements = new Map();
+  const byId = (id) => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  };
+  const seenTokens = [];
+  const context = vm.createContext({
+    window: {
+      __SIDECAR_BOOT__: { auth: "server-boot-token" },
+      location: { search: "?token=host-proxy-token" },
+      addEventListener() {}
+    },
+    document: {
+      documentElement: { style: {}, dataset: {} },
+      createElement: element,
+      getElementById: byId,
+      querySelectorAll: () => []
+    },
+    CSS: { escape: (value) => value },
+    URLSearchParams,
+    Headers,
+    fetch: async (_url, options) => {
+      seenTokens.push(options.headers.get("X-Sidecar-Token"));
+      return { ok: true, json: async () => ({ ok: true, settings: {} }) };
+    }
+  });
+  await vm.runInContext(script, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(seenTokens.length >= 1);
+  assert.ok(seenTokens.every((token) => token === "server-boot-token"));
+});

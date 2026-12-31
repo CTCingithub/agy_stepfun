@@ -66,7 +66,20 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const SUBDOMAIN_LOCALHOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.localhost$/iu;
+const TRUSTED_DESKTOP_ORIGIN_SCHEMES = new Set(["vscode-webview:", "app:", "antigravity:", "file:"]);
+
+function isLoopbackHostname(hostname) {
+  if (typeof hostname !== "string" || !hostname) return false;
+  const lower = hostname.toLowerCase();
+  return LOOPBACK_HOSTNAMES.has(lower) || SUBDOMAIN_LOCALHOST.test(lower);
+}
+
+function isValidPortNumber(value) {
+  const portNum = Number(value);
+  return Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535;
+}
 
 function tokensEqual(actual, expected) {
   if (typeof actual !== "string" || typeof expected !== "string" || !actual || !expected) return false;
@@ -75,34 +88,35 @@ function tokensEqual(actual, expected) {
   return timingSafeEqual(a, b);
 }
 
-function isTrustedHost(hostHeader, port) {
+function isTrustedHost(hostHeader) {
   if (typeof hostHeader !== "string") return false;
-  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/iu.exec(hostHeader);
+  const match = /^(\[::1\]|[^:\s]+)(?::(\d+))?$/u.exec(hostHeader);
   if (!match) return false;
-  const hostPort = match[2] === undefined ? 80 : Number(match[2]);
-  return Number.isInteger(hostPort) && hostPort === port;
+  if (!isLoopbackHostname(match[1])) return false;
+  return match[2] === undefined || isValidPortNumber(match[2]);
 }
 
-function isTrustedOrigin(origin, port) {
+function isTrustedOrigin(origin) {
   if (typeof origin !== "string") return false;
   try {
     const parsed = new URL(origin);
-    return parsed.protocol === "http:"
-      && LOOPBACK_HOSTNAMES.has(parsed.hostname)
+    if (TRUSTED_DESKTOP_ORIGIN_SCHEMES.has(parsed.protocol)) return true;
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return isLoopbackHostname(parsed.hostname)
       && !parsed.username
       && !parsed.password
       && parsed.pathname === "/"
       && !parsed.search
       && !parsed.hash
-      && Number(parsed.port || 80) === port;
+      && (parsed.port === "" || isValidPortNumber(parsed.port));
   } catch {
     return false;
   }
 }
 
-function isTrustedRequest(req, port) {
-  if (!isTrustedHost(req.headers.host, port)) return false;
-  return req.headers.origin === undefined || isTrustedOrigin(req.headers.origin, port);
+function isTrustedRequest(req) {
+  if (!isTrustedHost(req.headers.host)) return false;
+  return req.headers.origin === undefined || isTrustedOrigin(req.headers.origin);
 }
 
 function setCorsHeaders(req, res) {
@@ -374,7 +388,7 @@ export function createSettingsSidecar(options = {}) {
     const urlObj = new URL(req.url || "/", `http://${BIND_HOST}:${port || 80}`);
     const pathname = urlObj.pathname;
 
-    if (!isTrustedRequest(req, port)) {
+    if (!isTrustedRequest(req)) {
       sendJson(res, 403, { ok: false, error: "Forbidden" });
       return;
     }

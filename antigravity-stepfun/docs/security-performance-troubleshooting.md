@@ -16,8 +16,8 @@
 
 ### Settings Sidecar 与配置摘要
 
-- Sidecar 在受信任的 loopback `Host`（`127.0.0.1`、`localhost`、`[::1]`）上提供 `/ui.html` 并注入 boot token；`/api/*` 始终使用恒定时间比对（`timingSafeEqual`）校验 `X-Sidecar-Token`（优先使用宿主注入令牌，宿主未注入时自动生成进程级随机 session token）。`OPTIONS` 预检在鉴权前处理。未授权响应不会包含真实 token。
-- Sidecar 仅接受 loopback Host 与同源 Origin，不使用通配符 CORS；boot 数据经过脚本转义并禁止 Referer 泄漏。
+- Sidecar 在受信任的 loopback `Host`（`127.0.0.1`、`localhost`、`*.localhost`、`[::1]`）上提供 `/ui.html` 并注入 boot token；`/api/*` 始终使用恒定时间比对（`timingSafeEqual`）校验 `X-Sidecar-Token`（优先使用宿主注入令牌，宿主未注入时自动生成进程级随机 session token）。`OPTIONS` 预检在鉴权前处理。未授权响应不会包含真实 token。
+- Sidecar 允许任意有效端口的 loopback Host/Origin（`http:`/`https:`）与桌面 Webview Origin（`vscode-webview:`、`app:`、`antigravity:`、`file:`），拒绝外部域名与 `Origin: null`，不使用通配符 CORS；boot 数据经过脚本转义并禁止 Referer 泄漏。
 - Sidecar 与 Hook 共用状态目录和跨进程设置锁，仅原子替换共享 `settings.json`，不回写安装目录。新文件默认 `0600`，已有文件保留权限。自动信任保留已有工作区，不覆盖损坏或类型错误的设置文件。私有存储模式不提供 MCP 热更新。
 - Sidecar 最多同时运行 4 个认证检查，超出返回 HTTP 429；请求断开或 Sidecar 关闭时取消对应检查。
 - `manage-plugin` 的安装、升级和状态摘要仅输出公开配置白名单，自定义或凭据类环境变量不会进入摘要。

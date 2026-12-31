@@ -362,7 +362,7 @@
   <script>
     const boot = window.__SIDECAR_BOOT__ || {};
     const params = new URLSearchParams(window.location.search);
-    const sidecarAuth = params.get("token") || boot.auth || boot.token || "";
+    const sidecarAuth = boot.auth || boot.token || params.get("token") || "";
     let activeWorkspacePaths = [];
     let allowedModelsList = [];
     let currentLang = "en";
